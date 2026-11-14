@@ -1,8 +1,20 @@
-
-from dataclasses import dataclass
-from enum import IntEnum
+from dataclasses import dataclass, field
+from enum import IntEnum, Enum
 
 Color = IntEnum('red', 'blue', 'black', 'yellow')
+
+
+class Role(str, Enum):
+    DISPATCHER = "Dispatcher"
+    MEDIC = "Medic"
+    SCIENTIST = "Scientist"
+    RESEARCHER = "Researcher"
+    OPERATIONS_EXPERT = "Operations Expert"
+    CONTINGENCY_PLANNER = "Contingency Planner"
+    QUARANTINE_SPECIALIST = "Quarantine Specialist"
+
+
+START_CITY = "Atlanta"
 
 
 @dataclass
@@ -20,17 +32,20 @@ class Player():
     name : str
     sid : str
     is_creator : bool=False
-    role : str=None #str after role choice
+    role : str=Role.MEDIC.value #default role, changes after role choice
+    city : str=START_CITY
 
 
 @dataclass
 class GameState():
     player_turn : int
     cities : dict
+    routes : list
     player_cards :list
     infaction_cards : list
     outbreacks : int
     infaction_rate : int
+    players : list = field(default_factory=list)
 
 
 @dataclass
@@ -44,13 +59,14 @@ class Lobby():
     max_num_players : int
     multy_role : bool
 
+
 @dataclass
 class Game(Lobby):
     game_state : GameState 
+
 
 @dataclass
 class PlayerCard():
     name : int
     color : Color
     population : int
-    
