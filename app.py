@@ -8,7 +8,7 @@ import uuid
 from classes import Player, Lobby, Game, GameState
 from dataclasses import asdict
 import json
-
+from random import shuffle
 from socketio.exceptions import ConnectionRefusedError
 
 
@@ -258,45 +258,77 @@ def _load_cities(file_name="new_cities"):
     with open(f'files/{file_name}.json', 'r') as file:
         return json.load(file)
 
-def _game_players(lobby):
-    players_lookup = {player.player_id: player for player in players.values()}
-    result = []
-    for player_id in lobby.members:
-        player = players_lookup.get(player_id)
-        if player:
-            result.append({
-                'id': player.player_id,
-                'name': player.name,
-                'role': player.role,
-                'city': player.city,
-            })
-    return result
+# def load_game(lobby_id, file_name="new_cities"):
+#     if not lobby_id in lobbies.keys():
+#         print('error: lobby_id not in lobbies')
+#         return None
+        
+#     lobby = lobbies[lobby_id]
+#     with open (f'files/{file_name}.json', 'r') as file:
+#         cities = json.load(file)
+#         routes = calculate_routes(cities)
+#         player_cards = calculate_player_cards(cities)
+#         players_hands, player_cards = calculate_player_hands(player_cards, num_player=len(lobby.members))
+#         game_state = GameState(player_turn = 4,
+#                                cities = cities,
+#                                routes = routes,
+#                                players = _game_players(lobby, players_hands),
+#                                player_cards = player_cards,
+#                                infaction_cards = [],
+#                                outbreacks = 0, 
+#                                infaction_rate = 0)
+
+#         lobby_dict = asdict(lobby)
+#         game = Game(*lobby_dict.values(), game_state)
+#         game_state = asdict(game.game_state)
+#         active_game  = asdict(game)
+#         active_game['game_state'] = game_state
+#         # print(f'[active_game] {active_game}')
+#         return active_game
+
 
 def load_game(lobby_id, file_name="new_cities"):
-    if not lobby_id in lobbies.keys():
+
+    # Return existing game if already initialized
+    if lobby_id in active_games:
+        return active_games[lobby_id]
+
+    if lobby_id not in lobbies:
         print('error: lobby_id not in lobbies')
         return None
-        
-    lobby = lobbies[lobby_id]
-    with open (f'files/{file_name}.json', 'r') as file:
-        cities = json.load(file)
-        routes = calculate_routes(cities)
-        game_state = GameState(player_turn = 4,
-                               cities = cities,
-                               routes = routes,
-                               players = _game_players(lobby),
-                               player_cards = [],
-                               infaction_cards = [],
-                               outbreacks = 0, 
-                               infaction_rate = 0)
 
-        lobby_dict = asdict(lobby)
-        game = Game(*lobby_dict.values(), game_state)
-        game_state = asdict(game.game_state)
-        active_game  = asdict(game)
-        active_game['game_state'] = game_state
-        # print(f'[active_game] {active_game}')
-        return active_game
+    lobby = lobbies[lobby_id]
+
+    with open(f'files/{file_name}.json', 'r') as file:
+        cities = json.load(file)
+
+    routes = calculate_routes(cities)
+    player_cards = calculate_player_cards(cities)
+
+    players_hands, player_cards = calculate_player_hands(
+        player_cards,
+        num_player=len(lobby.members)
+    )
+
+    game_state = GameState(
+        player_turn=4,
+        cities=cities,
+        routes=routes,
+        players=_game_players(lobby, players_hands),
+        player_cards=player_cards,
+        infaction_cards=[],
+        outbreacks=0,
+        infaction_rate=0
+    )
+
+    lobby_dict = asdict(lobby)
+    game = Game(*lobby_dict.values(), game_state)
+
+    active_game = asdict(game)
+
+    active_games[lobby_id] = active_game
+
+    return active_game
 
 def calculate_routes(cities):
     routes = []
@@ -311,6 +343,53 @@ def calculate_routes(cities):
     
     return routes
 
+def calculate_player_cards(cities):
+    player_cards = []
+    for name, city in cities.items():
+        print(f'{name} : {type(name)}')
+        print(f'{city} : {type(city)}')
+        card = {'name' : name,
+                'population' : city['population'],
+                'color' : city['color']}
+    
+        player_cards.append(card)
+
+    shuffle(player_cards)
+    return player_cards
+
+
+def calculate_player_hands(player_cards, num_player):
+    CARD_TO_PLAYRS_RETIO = {2:4, 
+                            3:3,
+                            4:2}
+    players_hands = []
+    hand_size = CARD_TO_PLAYRS_RETIO[num_player]
+    for _ in range(num_player):
+        cards = player_cards[:hand_size]
+        player_cards = player_cards[hand_size:]
+        players_hands.append(cards)
+
+    print(players_hands)
+    return players_hands, player_cards 
+
+def _game_players(lobby, players_hands):
+    # need to give hande to player
+    players_lookup = {player.player_id: player for player in players.values()}
+    result = []
+    for i, player_id in enumerate(lobby.members):
+        player = players_lookup.get(player_id)
+        if player:
+            player.hand = players_hands[i]
+            result.append({
+                'id': player.player_id,
+                'name': player.name,
+                'role': player.role,
+                'city': player.city,
+                'hand': player.hand,
+            })
+        else:
+            print('no player fuonde: _game_players')
+    return result
 
 if __name__ == '__main__':
     socketio.run(app, host='0.0.0.0', port=5000, debug=True)

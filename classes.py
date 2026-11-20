@@ -3,6 +3,7 @@ from enum import IntEnum, Enum
 
 Color = IntEnum('red', 'blue', 'black', 'yellow')
 
+START_CITY = "Atlanta"
 
 class Role(str, Enum):
     DISPATCHER = "Dispatcher"
@@ -14,7 +15,6 @@ class Role(str, Enum):
     QUARANTINE_SPECIALIST = "Quarantine Specialist"
 
 
-START_CITY = "Atlanta"
 
 
 @dataclass
@@ -31,10 +31,10 @@ class Player():
     player_id : str
     name : str
     sid : str
+    hand : list = field(default_factory=list)
     is_creator : bool=False
     role : str=Role.MEDIC.value #default role, changes after role choice
     city : str=START_CITY
-
 
 @dataclass
 class GameState():
