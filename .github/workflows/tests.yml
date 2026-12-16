@@ -1,0 +1,26 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install (exactly the locked versions)
+        run: uv sync --locked
+
+      - name: Unit, migration and socket tests
+        run: uv run python -m unittest discover tests -v
+
+      - name: A new database migrates and the recorded-games check runs on it
+        env:
+          DATABASE_URL: sqlite:////tmp/ci.db
+        run: |
+          uv run python -c "from app import app"
+          uv run python -m tools.verify_games

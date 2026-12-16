@@ -3,3 +3,6 @@ flask-socketio
 flask-cors
 python-engineio
 python-socketio
+flask-sqlalchemy
+simple-websocket
+flask-migrate

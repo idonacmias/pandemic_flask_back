@@ -1,7 +1,7 @@
+"""The in-memory lobby and connected-player records (the game itself is a
+JSON state: see lib/game_logic.py)."""
 from dataclasses import dataclass, field
-from enum import IntEnum, Enum
-
-Color = IntEnum('red', 'blue', 'black', 'yellow')
+from enum import Enum
 
 START_CITY = "Atlanta"
 
@@ -18,15 +18,6 @@ class Role(str, Enum):
 
 
 @dataclass
-class City():
-    name : str
-    population : int
-    color : Color
-    desis : list 
-    rauts : list
-    reserch_station : bool
-
-@dataclass
 class Player():
     player_id : str
     name : str
@@ -37,18 +28,6 @@ class Player():
     city : str=START_CITY
 
 @dataclass
-class GameState():
-    player_turn : int
-    cities : dict
-    routes : list
-    player_cards :list
-    infaction_cards : list
-    outbreacks : int
-    infaction_rate : int
-    players : list = field(default_factory=list)
-
-
-@dataclass
 class Lobby():
     lobby_id : str
     name : str
@@ -57,16 +36,5 @@ class Lobby():
     members : list
     difficulty : int
     max_num_players : int
-    multy_role : bool
-
-
-@dataclass
-class Game(Lobby):
-    game_state : GameState 
-
-
-@dataclass
-class PlayerCard():
-    name : int
-    color : Color
-    population : int
+    multi_role : bool
+    roles : dict = field(default_factory=dict)   # player_id -> chosen role ("" = random)

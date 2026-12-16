@@ -1,0 +1,141 @@
+# Pandemic backend
+
+Flask + Flask-SocketIO + SQLAlchemy.
+
+```bash
+uv sync                       # or: pip install -r requirements.txt
+.venv/bin/python app.py       # http://localhost:5000, database in instance/pandemic.db
+```
+
+## Layout
+
+| file | what |
+|---|---|
+| `lib/game_logic.py`   | the Pandemic rules: pure functions on the game-state dict |
+| `lib/game_actions.py` | socket event name -> rule call (used live AND when replaying) |
+| `lib/game_events.py`  | Socket.IO glue: who is asking, run the command, record it, broadcast |
+| `lib/event_store.py`  | diff / patch / checksum, and the replay checker |
+| `lib/undo.py`         | what can be undone, per game |
+| `lib/locking.py`      | the one lock every handler runs under |
+| `app.py`              | creates the app, runs the migrations, restores games |
+| `server_state.py`     | the shared in-memory state: players, lobbies, games, undo, chat |
+| `games.py`            | game setup, recording every change, restoring, what players are sent |
+| `lobby_events.py`     | socket events: login, lobbies, roles, chat |
+| `routes.py`           | HTTP routes: login cookie, lobby list, replays, share links |
+| `replay.py`           | the replay of a recorded game |
+| `db.py`               | SQLAlchemy tables and queries |
+| `migrations/`         | database migrations (Alembic), run at start |
+| `tools/verify_games.py` | checks recorded games against the current rules |
+
+## How games are stored (event sourcing)
+
+Every successful command is one row in `game_events`:
+
+* `event`, `player_id`, `data` - the command as it was sent
+* `changes` - a patch from the state before to the state after (~700 bytes, vs ~21 KB for a full state)
+* `state_hash` - checksum of the state after
+* `snapshot` - the full state, only for event #0 (the setup), every `SNAPSHOT_EVERY` (100) events,
+  the end of a game, and after a failed write
+
+A game is restored by taking its latest snapshot and applying the recorded changes after it - only
+stored data is used, never the rules code, so old games always load even after the rules change.
+Every game has a `seed`, so its shuffles (setup and epidemics) are reproducible.
+
+Games saved by the earlier version (the `games` table) are imported automatically on start-up as a
+snapshot; the old table is left untouched.
+
+## Checking recorded games against the rules
+
+```bash
+.venv/bin/python -m tools.verify_games            # all games
+.venv/bin/python -m tools.verify_games <lobby_id> # one game
+.venv/bin/python -m tools.verify_games --first    # stop each game at its first problem
+.venv/bin/python -m tools.verify_games --json
+```
+
+For every event it starts from the *recorded* state before it, runs the recorded command with the
+**current** code, and compares with what was recorded. It also redoes each game's setup from its
+stored inputs and checks every change against its checksum. Exit code 1 when something differs:
+
+```
+BROKEN  es-game (9fd50ad8, playing, 25 events)
+    #20 treat_disease by Ann: mismatch
+        cities.Chicago.disease.Yellow: recorded 0, replayed 1
+        cubes_left.Yellow: recorded 10, replayed 9
+```
+
+Problem kinds: `mismatch` (different result), `refused` (now illegal), `crash` (the rules raised),
+`corrupt` (stored data does not match its checksum), `snapshot`, `gap` (missing events).
+A difference is not always a bug: after an intended rule change it shows exactly which recorded
+moves that change affects.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover tests
+```
+
+Rules, event store, persistence, migrations (an empty and an old database,
+renaming down and up), undo, and the live socket updates. GitHub Actions runs
+them on every push (`.github/workflows/tests.yml`), then migrates a new
+database and runs `tools.verify_games` on it.
+
+The frontend's patch code is tested against cases made by this code:
+
+```bash
+.venv/bin/python -m tools.make_patch_fixtures ../front/src/lib/__fixtures__/patches.json
+```
+
+Run it again when `lib/event_store.make_diff` changes, and commit the new file
+in the frontend.
+
+## Database migrations
+
+`migrations/` (Flask-Migrate / Alembic). The server applies pending ones when
+it starts, after copying a SQLite file to `<file>.before-<revision>`. To add
+one after changing a model in `db.py`:
+
+```bash
+DATABASE_URL=sqlite:////tmp/scratch.db .venv/bin/flask --app app db migrate -m "what changed"
+```
+
+then read the generated file in `migrations/versions/` before committing it.
+
+## Undo and replay
+
+**Undo** (`lib/undo.py`, socket event `undo`): a player can take back their own
+actions, last one first, until something secret is revealed. Moves, building,
+treating, sharing, curing, storing an event, event cards except Forecast, and
+discarding down to 7 during the actions can be undone. Ending the actions (cards
+are drawn), infecting, answering a Dispatcher request and the end of the game
+clear the undo history. The history is kept in memory and rebuilt from the
+event log when the server starts. An undo is stored in the event log as an
+`undo` event, so nothing is ever deleted from the recorded game.
+
+**Replay** (`GET /replay/<game_id>`, only for the game's players): the first
+state plus the changes of every event, all through `public_view`, so the draw
+piles and the seed stay secret, even after the game. Undone moves are left
+out together with their undo, and so are the "undid" log lines. This is safe
+because the state after an undo is the state before the move it took back.
+The page `/replay/<id>` steps through it.
+
+## Running and settings
+
+The server runs Flask-SocketIO in **threading** mode (WebSockets through
+`simple-websocket`); eventlet is no longer used. Every socket handler runs
+under one lock (`lib/locking.py`), so commands never interleave.
+
+    python app.py                                  # development (port 5000)
+    gunicorn -w 1 --threads 100 -b :5000 app:app   # production: ONE worker (the games live in its memory)
+
+Environment variables: `FRONTEND_ORIGINS` (addresses allowed to use the HTTP
+routes and the socket, comma-separated), `SECRET_KEY` (random at each start
+if unset; nothing depends on it surviving a restart), `COOKIE_SECURE=1` (login
+cookie over HTTPS only), `DATABASE_URL`.
+
+Limits: lobby names up to 40 characters, 4-6 epidemic cards, 2-4 players;
+chat messages up to 500 characters, at most 5 per 10 seconds, members only.
+
+After a restart the unfinished games, the lobbies still waiting for players
+(table `waiting_lobbies`) and the undo history (rebuilt from the event log)
+all come back.

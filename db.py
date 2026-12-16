@@ -1,0 +1,361 @@
+"""SQLAlchemy persistence: players (with their login cookie) and games.
+
+Games are EVENT SOURCED (see lib/event_store.py): every successful command is
+stored as a row in game_events - the command, the changes it made to the state,
+a checksum - with a full snapshot at the start and every SNAPSHOT_EVERY events.
+The live game is the in-memory dict in server_state.active_games; on server
+start the unfinished games are rebuilt from their events.
+
+Check the recorded games against the current rules with:
+    python -m tools.verify_games
+"""
+import copy
+import json
+import os
+import secrets
+import shutil
+import uuid
+from datetime import datetime, timezone
+
+import flask_migrate
+from flask import current_app
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import inspect, text
+
+from lib.event_store import apply_patch, state_hash
+from lib.schema import rename_game
+
+db = SQLAlchemy()
+
+SESSION_COOKIE = "pandemic_session"
+SESSION_MAX_AGE = 60 * 60 * 24 * 30   # 30 days
+SNAPSHOT_EVERY = int(os.environ.get("SNAPSHOT_EVERY", "100"))
+MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
+
+
+def init_db(app):
+    """Point the app at the database: back/instance/pandemic.db unless
+    DATABASE_URL says otherwise (the server and tools/ use this same setup)."""
+    app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get("DATABASE_URL", "sqlite:///pandemic.db")
+    db.init_app(app)
+    Migrate(app, db, directory=MIGRATIONS_DIR)
+
+
+def upgrade_database():
+    """Bring the database to the latest schema (migrations/versions), in an
+    app context. A SQLite file that has migrations to run is copied first, to
+    <file>.before-<revision>. Returns the revision it ended at."""
+    from alembic.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(current_app.extensions["migrate"].migrate.get_config(MIGRATIONS_DIR))
+    head = script.get_current_head()
+    with db.engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    if current != head:
+        path = db.engine.url.database
+        if db.engine.url.get_backend_name() == "sqlite" and path and os.path.exists(path) \
+                and os.path.getsize(path) > 0:
+            backup = f"{path}.before-{head}"
+            db.engine.dispose()
+            shutil.copy2(path, backup)
+            print(f"[db] migrating {current or 'unversioned'} -> {head}; backup: {backup}")
+        flask_migrate.upgrade(directory=MIGRATIONS_DIR)
+    return head
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+# ── Tables ───────────────────────────────────────────────────────────────────
+
+class PlayerModel(db.Model):
+    __tablename__ = "players"
+
+    id = db.Column(db.String(36), primary_key=True)
+    name = db.Column(db.String(80), nullable=False)
+    session_token = db.Column(db.String(64), unique=True, index=True, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=_now)
+    last_seen = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name}
+
+
+class GameRecordModel(db.Model):
+    """One game: its lobby settings and a small summary (for lists)."""
+    __tablename__ = "game_records"
+
+    lobby_id = db.Column(db.String(36), primary_key=True)
+    name = db.Column(db.String(80))
+    lobby = db.Column(db.JSON, nullable=False)          # the Lobby fields
+    status = db.Column(db.String(16), default="playing", index=True)   # playing | won | lost
+    result = db.Column(db.String(200))
+    turn_number = db.Column(db.Integer, default=1)
+    summary_players = db.Column(db.JSON)                # [{name, role}]
+    last_seq = db.Column(db.Integer, default=0)
+    share_token = db.Column(db.String(43), unique=True, index=True)   # read-only replay link (finished games)
+    created_at = db.Column(db.DateTime(timezone=True), default=_now)
+    updated_at = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
+
+    members = db.relationship("GameMemberModel", cascade="all, delete-orphan", backref="game")
+    events = db.relationship("GameEventModel", cascade="all, delete-orphan", backref="game",
+                             order_by="GameEventModel.seq", lazy="dynamic")
+
+    def summary(self):
+        return {
+            "lobby_id": self.lobby_id,
+            "name": self.name,
+            "status": self.status,
+            "result": self.result,
+            "turn_number": self.turn_number,
+            "players": self.summary_players or [],
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class GameEventModel(db.Model):
+    """One change of a game. seq 0 is the setup (with its inputs and a snapshot)."""
+    __tablename__ = "game_events"
+    __table_args__ = (db.UniqueConstraint("game_id", "seq"),)
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    game_id = db.Column(db.String(36), db.ForeignKey("game_records.lobby_id"), index=True, nullable=False)
+    seq = db.Column(db.Integer, nullable=False)
+    event = db.Column(db.String(40), nullable=False)    # socket event name / start_game / legacy_import
+    player_id = db.Column(db.String(36))
+    # none_as_null: store None as SQL NULL (not the JSON text "null"), so
+    # "snapshot IS NOT NULL" really finds the events that have one
+    data = db.Column(db.JSON(none_as_null=True))        # the command payload (setup inputs for seq 0)
+    changes = db.Column(db.JSON(none_as_null=True))     # patch: state before -> state after
+    state_hash = db.Column(db.String(64))               # checksum of the state after
+    snapshot = db.Column(db.JSON(none_as_null=True))    # full state after, now and then
+    created_at = db.Column(db.DateTime(timezone=True), default=_now)
+
+    def to_dict(self):
+        return {"seq": self.seq, "event": self.event, "player_id": self.player_id,
+                "data": self.data, "changes": self.changes, "state_hash": self.state_hash,
+                "snapshot": self.snapshot,
+                "created_at": self.created_at.isoformat() if self.created_at else None}
+
+
+class GameMemberModel(db.Model):
+    """Which players are in which game (to list a player's games)."""
+    __tablename__ = "game_members"
+
+    game_id = db.Column(db.String(36), db.ForeignKey("game_records.lobby_id"), primary_key=True)
+    player_id = db.Column(db.String(36), db.ForeignKey("players.id"), primary_key=True)
+
+
+class WaitingLobbyModel(db.Model):
+    """A lobby that has not started its game yet, so it survives a restart.
+    (Once the game starts, the game record takes over.)"""
+    __tablename__ = "waiting_lobbies"
+
+    lobby_id = db.Column(db.String(36), primary_key=True)
+    data = db.Column(db.JSON, nullable=False)           # the Lobby fields
+    updated_at = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+def save_waiting_lobby(lobby_dict):
+    row = db.session.get(WaitingLobbyModel, lobby_dict["lobby_id"])
+    if row is None:
+        db.session.add(WaitingLobbyModel(lobby_id=lobby_dict["lobby_id"], data=lobby_dict))
+    else:
+        row.data = lobby_dict
+    db.session.commit()
+
+
+def delete_waiting_lobby(lobby_id):
+    row = db.session.get(WaitingLobbyModel, lobby_id)
+    if row is not None:
+        db.session.delete(row)
+        db.session.commit()
+
+
+def waiting_lobbies():
+    return [row.data for row in WaitingLobbyModel.query.all()]
+
+
+# ── Players ──────────────────────────────────────────────────────────────────
+
+def player_by_token(token):
+    if not token:
+        return None
+    return PlayerModel.query.filter_by(session_token=token).first()
+
+
+def login_player(name, token=None):
+    """Log in: with a valid session token keep that player (renaming it),
+    otherwise create a new one. Returns the PlayerModel."""
+    player = player_by_token(token)
+    if player is None:
+        player = PlayerModel(id=str(uuid.uuid4()), name=name, session_token=secrets.token_urlsafe(32))
+        db.session.add(player)
+    else:
+        player.name = name
+    db.session.commit()
+    return player
+
+
+def logout_player(token):
+    """Forget the session: the cookie no longer works (the player and games stay)."""
+    player = player_by_token(token)
+    if player:
+        player.session_token = secrets.token_urlsafe(32)
+        db.session.commit()
+
+
+# ── Writing games ────────────────────────────────────────────────────────────
+
+def _lobby_fields(game):
+    return {k: v for k, v in game.items() if k not in ("game_state", "seq")}
+
+
+def _update_summary(record, state):
+    record.status = state["status"]
+    record.result = state.get("result")
+    record.turn_number = state.get("turn_number")
+    record.summary_players = [{"name": p["name"], "role": p["role"]} for p in state["players"]]
+
+
+def start_game_record(game, inputs, event="start_game"):
+    """Create the record of a new game: event 0 = the setup inputs + a snapshot."""
+    state = game["game_state"]
+    known = [p["id"] for p in state["players"] if db.session.get(PlayerModel, p["id"])]
+    record = GameRecordModel(lobby_id=game["lobby_id"], name=game.get("name"),
+                             lobby=copy.deepcopy(_lobby_fields(game)), last_seq=0,
+                             members=[GameMemberModel(player_id=pid) for pid in known])
+    _update_summary(record, state)
+    db.session.add(record)
+    db.session.add(GameEventModel(game_id=record.lobby_id, seq=0, event=event, data=inputs,
+                                  changes=None, state_hash=state_hash(state),
+                                  snapshot=copy.deepcopy(state)))
+    db.session.commit()
+
+
+def add_game_event(game, seq, event, player_id, data, changes, snapshot=False):
+    """Append one change. snapshot=True also stores the full state."""
+    state = game["game_state"]
+    record = db.session.get(GameRecordModel, game["lobby_id"])
+    if record is None:
+        raise LookupError(f"no record for game {game['lobby_id']}")
+    db.session.add(GameEventModel(game_id=record.lobby_id, seq=seq, event=event,
+                                  player_id=player_id, data=data, changes=changes,
+                                  state_hash=state_hash(state),
+                                  snapshot=copy.deepcopy(state) if snapshot else None))
+    record.last_seq = seq
+    _update_summary(record, state)
+    db.session.commit()
+
+
+# ── Reading games ────────────────────────────────────────────────────────────
+
+def rebuild_game(record):
+    """The game dict at its last event: latest snapshot + the recorded changes
+    after it. Uses only stored data, never the rules code."""
+    last_snapshot = (record.events.filter(GameEventModel.snapshot.isnot(None))
+                     .order_by(None).order_by(GameEventModel.seq.desc()).first())
+    if last_snapshot is None:
+        raise LookupError(f"game {record.lobby_id} has no snapshot")
+    state = last_snapshot.snapshot
+    seq = last_snapshot.seq
+    expected_hash = last_snapshot.state_hash
+    for ev in record.events.filter(GameEventModel.seq > last_snapshot.seq):
+        if ev.seq != seq + 1:
+            raise LookupError(f"game {record.lobby_id}: event #{seq + 1} is missing")
+        state = apply_patch(state, ev.changes or [])
+        seq, expected_hash = ev.seq, ev.state_hash
+    if not isinstance(state, dict) or (expected_hash and state_hash(state) != expected_hash):
+        raise LookupError(f"game {record.lobby_id}: rebuilt state does not match its checksum at #{seq}")
+    return {**copy.deepcopy(record.lobby), "game_state": copy.deepcopy(state), "seq": seq}
+
+
+def game_history(record):
+    """Every event of a game with the state after it, oldest first:
+    yields (event row, state). Starts from the setup snapshot and applies the
+    recorded changes (it never needs the rules code). Raises LookupError if
+    the history is broken."""
+    state = None
+    seq = None
+    for ev in record.events:
+        if ev.snapshot is not None and state is None:
+            state = copy.deepcopy(ev.snapshot)
+        elif state is None:
+            raise LookupError(f"game {record.lobby_id}: event #{ev.seq} comes before any snapshot")
+        elif ev.seq != seq + 1:
+            raise LookupError(f"game {record.lobby_id}: event #{seq + 1} is missing")
+        else:
+            state = apply_patch(state, ev.changes or [])
+        seq = ev.seq
+        if ev.state_hash and state_hash(state) != ev.state_hash:
+            raise LookupError(f"game {record.lobby_id}: the state after #{seq} does not match its checksum")
+        yield ev, state
+
+
+def share_game(record):
+    """The game's share token, made on first use (finished games only)."""
+    if record.status == "playing":
+        raise ValueError("only finished games can be shared")
+    if not record.share_token:
+        record.share_token = secrets.token_urlsafe(16)
+        db.session.commit()
+    return record.share_token
+
+
+def unshare_game(record):
+    record.share_token = None
+    db.session.commit()
+
+
+def game_by_share_token(token):
+    if not token:
+        return None
+    record = GameRecordModel.query.filter_by(share_token=token).first()
+    return record if record is not None and record.status != "playing" else None
+
+
+def is_member(game_id, player_id):
+    return db.session.get(GameMemberModel, (game_id, player_id)) is not None
+
+
+def unfinished_games():
+    games = []
+    for record in GameRecordModel.query.filter_by(status="playing").all():
+        try:
+            games.append(rebuild_game(record))
+        except LookupError as e:
+            print(f"[db] could not restore: {e}")
+    return games
+
+
+def games_of_player(player_id):
+    rows = (GameRecordModel.query.join(GameMemberModel)
+            .filter(GameMemberModel.player_id == player_id)
+            .order_by(GameRecordModel.updated_at.desc()).all())
+    return [row.summary() for row in rows]
+
+
+# ── Old data ─────────────────────────────────────────────────────────────────
+
+def import_legacy_games():
+    """Games saved by the earlier version (one JSON state per row in the `games`
+    table) become event-sourced records starting with a snapshot. The old table
+    is left untouched."""
+    if "games" not in inspect(db.engine).get_table_names():
+        return 0
+    imported = 0
+    rows = db.session.execute(text("SELECT lobby_id, data FROM games")).all()
+    for lobby_id, data in rows:
+        if db.session.get(GameRecordModel, lobby_id):
+            continue
+        game = json.loads(data) if isinstance(data, str) else data
+        game = rename_game(game)              # names used then: see lib/schema.py
+        state = game["game_state"]
+        state.setdefault("seed", secrets.randbits(52))   # lets future epidemics be replayed
+        state.setdefault("epidemics_drawn", state.get("infection_rate", 0))
+        start_game_record(game, {"imported_from": "games"}, event="legacy_import")
+        imported += 1
+    return imported

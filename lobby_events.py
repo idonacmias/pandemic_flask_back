@@ -1,0 +1,238 @@
+"""Socket events of the lobbies and their chat: login, create / join / leave
+a lobby, choose a role, send a message. (Game commands: lib/game_events.py.)"""
+import time
+import uuid
+from collections import defaultdict, deque
+
+from flask import request
+from flask_socketio import emit, join_room, leave_room
+
+from classes import Player, Lobby
+from lib.game_logic import ROLES
+from server_state import (players, lobbies, active_games, chat_history, cookie_player, store_lobby,
+                          lobbies_payload, room_payload)
+
+# Limits for what players send
+LOBBY_NAME_MAX = 40
+EPIDEMIC_CHOICES = (4, 5, 6)              # Intro, Standard, Heroic
+PLAYER_COUNTS = (2, 3, 4)
+CHAT_MAX = 500                            # characters per message
+CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
+_chat_times = defaultdict(deque)          # player id -> times of their last messages
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _chat_error(msg):
+    """The room page shows "game_error"; older clients listen for "error"."""
+    emit("game_error", {"msg": msg})
+    emit("error", {"msg": msg})
+
+
+def register_lobby_events(socketio):
+    def _login_from_cookie():
+        """Register this socket for the player of the handshake's session cookie.
+        (The client reconnects the socket after logging in over HTTP, so the
+        new handshake carries the cookie.)"""
+        stored = cookie_player()
+        if stored is None:
+            return None
+        players[request.sid] = Player(stored.id, stored.name, request.sid)
+        emit("logged_in", stored.to_dict())
+        print(f"[login] {stored.name} ({stored.id})")
+        return stored
+
+    @socketio.on("connect")
+    def on_connect(auth=None):
+        _login_from_cookie()
+
+    @socketio.on("login")
+    def on_login(data=None):
+        if _login_from_cookie() is None:
+            emit("error", {"msg": "Not logged in: POST /login first"})
+
+    @socketio.on("create_lobby")
+    def on_create_lobby(data):
+        admin_player = players.get(request.sid)
+        if not admin_player:
+            emit("error", {"msg": "Not logged in"})
+            return
+
+        data = data or {}
+        lobby_name = str(data.get("name") or "").strip()
+        lobby_diff = _as_int(data.get("difficulty"))
+        lobby_max_player = _as_int(data.get("max_player"))
+        lobby_multi_role = bool(data.get("multi_role"))
+
+        if not lobby_name:
+            emit("error", {"msg": "Lobby name required"})
+            return
+        if len(lobby_name) > LOBBY_NAME_MAX:
+            emit("error", {"msg": f"Lobby name: at most {LOBBY_NAME_MAX} characters"})
+            return
+        if lobby_diff not in EPIDEMIC_CHOICES:
+            emit("error", {"msg": "Epidemic cards: 4, 5 or 6"})
+            return
+        if lobby_max_player not in PLAYER_COUNTS:
+            emit("error", {"msg": "Players: 2 to 4"})
+            return
+
+        lobby_id = str(uuid.uuid4())
+        lobby = Lobby(
+            lobby_id,
+            lobby_name,
+            admin_player.player_id,
+            admin_player.name,
+            [],
+            lobby_diff,
+            lobby_max_player,
+            lobby_multi_role,
+        )
+        lobbies[lobby_id] = lobby
+        store_lobby(lobby_id)
+        socketio.emit("lobbies_updated", lobbies_payload())
+        emit("lobby_created", {"id": lobby_id, "name": lobby_name})
+        print(f"[create_lobby] {lobby_name} by {admin_player.name}")
+
+    @socketio.on("join_lobby")
+    def on_join_lobby(data):
+        player = players.get(request.sid)
+        lobby_id = data.get("lobby_id")
+        if not player or lobby_id not in lobbies:
+            emit("error", {"msg": "Invalid lobby or user"})
+            return
+
+        lobby = lobbies[lobby_id]
+        if player.player_id not in lobby.members:
+            if lobby_id in active_games:
+                emit("error", {"msg": "This game has already started"})
+                return
+            if len(lobby.members) >= int(lobby.max_num_players or 4):
+                emit("error", {"msg": "This lobby is full"})
+                return
+            lobby.members.append(player.player_id)
+            store_lobby(lobby_id)
+
+        join_room(lobby_id)
+        emit("chat_history", {"lobby_id": lobby_id, "messages": list(chat_history[lobby_id])})
+        socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
+        socketio.emit("lobbies_updated", lobbies_payload())
+        print(f"[join_lobby] {player.name} joined {lobby.name}")
+
+    @socketio.on("leave_lobby")
+    def on_leave_lobby(data):
+        player = players.get(request.sid)
+        lobby_id = data.get("lobby_id")
+        if not player or lobby_id not in lobbies:
+            return
+
+        lobby = lobbies[lobby_id]
+        if player.player_id in lobby.members:
+            lobby.members.remove(player.player_id)
+            lobby.roles.pop(player.player_id, None)
+            if player.player_id == lobby.creator_id and lobby.members:
+                lobby.creator_id = lobby.members[0]
+
+        leave_room(lobby_id)
+        if not lobby.members:
+            del lobbies[lobby_id]
+        store_lobby(lobby_id)
+        if lobby.members:
+            socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
+
+        socketio.emit("lobbies_updated", lobbies_payload())
+        print(f"[leave_lobby] {player.name} left {lobby.name}")
+
+    @socketio.on("choose_role")
+    def on_choose_role(data):
+        """{lobby_id, role}: pick a role before the game starts ("" = random).
+        Without the lobby's multi_role option two players can't share a role."""
+        player = players.get(request.sid)
+        lobby_id = data.get("lobby_id")
+        role = data.get("role") or ""
+        if not player or lobby_id not in lobbies:
+            emit("game_error", {"msg": "Invalid lobby or user"})
+            return
+        lobby = lobbies[lobby_id]
+        if lobby_id in active_games:
+            emit("game_error", {"msg": "The game has already started"})
+            return
+        if player.player_id not in lobby.members:
+            emit("game_error", {"msg": "You are not in this lobby"})
+            return
+        if role and role not in ROLES:
+            emit("game_error", {"msg": f"Unknown role: {role}"})
+            return
+        if role and not lobby.multi_role:
+            taken_by = next((pid for pid, r in lobby.roles.items()
+                             if r == role and pid != player.player_id), None)
+            if taken_by:
+                emit("game_error", {"msg": f"{role} is already taken"})
+                return
+
+        lobby.roles[player.player_id] = role
+        store_lobby(lobby_id)
+        socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
+
+    @socketio.on("send_message")
+    def on_message(data):
+        player = players.get(request.sid)
+        lobby_id = data.get("lobby_id")
+        message_text = str(data.get("text") or "").strip()
+        if not player or lobby_id not in lobbies or not message_text:
+            return
+        if player.player_id not in lobbies[lobby_id].members:
+            _chat_error("You are not in this lobby")
+            return
+        if len(message_text) > CHAT_MAX:
+            _chat_error(f"Messages: at most {CHAT_MAX} characters")
+            return
+        recent = _chat_times[player.player_id]
+        now = time.monotonic()
+        while recent and now - recent[0] > CHAT_RATE[1]:
+            recent.popleft()
+        if len(recent) >= CHAT_RATE[0]:
+            _chat_error("Slow down: too many messages")
+            return
+        recent.append(now)
+
+        message = {
+            "user_id": player.player_id,
+            "user_name": player.name,
+            "text": message_text,
+            "time": time.time(),
+        }
+        chat_history[lobby_id].append(message)
+        emit("new_message", {**message, "lobby_id": lobby_id}, to=lobby_id)
+
+    @socketio.on("disconnect")
+    def on_disconnect():
+        player = players.pop(request.sid, None)
+        if not player:
+            return
+
+        to_delete, changed = [], []
+        for lobby_id, lobby in lobbies.items():
+            if lobby_id in active_games:
+                continue  # a running game keeps its players; they can reconnect
+            if player.player_id in lobby.members:
+                lobby.members.remove(player.player_id)
+                lobby.roles.pop(player.player_id, None)
+                changed.append(lobby_id)
+                if not lobby.members:
+                    to_delete.append(lobby_id)
+                else:
+                    socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
+
+        for lobby_id in to_delete:
+            del lobbies[lobby_id]
+        for lobby_id in changed:      # (includes the deleted ones)
+            store_lobby(lobby_id)
+
+        socketio.emit("lobbies_updated", lobbies_payload())
+        print(f"[disconnect] {player.name}")
