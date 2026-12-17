@@ -149,6 +149,23 @@ class GameMemberModel(db.Model):
     player_id = db.Column(db.String(36), db.ForeignKey("players.id"), primary_key=True)
 
 
+class GameStatsModel(db.Model):
+    """The statistics of a finished game (lib/game_stats.py). The columns are
+    what a high-score list sorts and filters on; `stats` holds everything."""
+    __tablename__ = "game_stats"
+
+    lobby_id = db.Column(db.String(36), db.ForeignKey("game_records.lobby_id"), primary_key=True)
+    status = db.Column(db.String(16), nullable=False, index=True)    # won | lost
+    score = db.Column(db.Integer, index=True)                        # won games only
+    difficulty = db.Column(db.Integer, index=True)                   # epidemic cards
+    player_count = db.Column(db.Integer)
+    turns = db.Column(db.Integer)
+    outbreaks = db.Column(db.Integer)
+    duration_seconds = db.Column(db.Integer)
+    finished_at = db.Column(db.DateTime(timezone=True), index=True)
+    stats = db.Column(db.JSON, nullable=False)
+
+
 class WaitingLobbyModel(db.Model):
     """A lobby that has not started its game yet, so it survives a restart.
     (Once the game starts, the game record takes over.)"""
@@ -326,6 +343,49 @@ def add_member(game_id, player_id):
 
 def is_member(game_id, player_id):
     return db.session.get(GameMemberModel, (game_id, player_id)) is not None
+
+
+def save_game_stats(record):
+    """Work out and store the statistics of a finished game (again, if they
+    are already there). Returns the stats dict."""
+    from lib.game_stats import compute_stats
+    stats = compute_stats(record.lobby, game_history(record))
+    row = db.session.get(GameStatsModel, record.lobby_id) or GameStatsModel(lobby_id=record.lobby_id)
+    row.status = stats["status"]
+    row.score = stats["score"]
+    row.difficulty = stats["difficulty"]
+    row.player_count = len(stats["players"])
+    row.turns = stats["turns"]
+    row.outbreaks = stats["outbreaks"]
+    row.duration_seconds = stats["duration_seconds"]
+    row.finished_at = datetime.fromisoformat(stats["ended_at"]) if stats["ended_at"] else None
+    row.stats = stats
+    db.session.add(row)
+    db.session.commit()
+    return stats
+
+
+def game_stats(game_id):
+    """The stored statistics of a finished game, or None."""
+    row = db.session.get(GameStatsModel, game_id)
+    return row.stats if row is not None else None
+
+
+def backfill_game_stats():
+    """Stats for finished games that have none (games that ended before
+    statistics existed). Returns how many were added."""
+    have = {lobby_id for (lobby_id,) in db.session.query(GameStatsModel.lobby_id)}
+    added = 0
+    for record in GameRecordModel.query.filter(GameRecordModel.status != "playing").all():
+        if record.lobby_id in have:
+            continue
+        try:
+            save_game_stats(record)
+            added += 1
+        except (LookupError, ValueError, KeyError) as e:
+            db.session.rollback()
+            print(f"[db] no statistics for game {record.lobby_id}: {e}")
+    return added
 
 
 def unfinished_games():

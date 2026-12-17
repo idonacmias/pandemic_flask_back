@@ -55,6 +55,13 @@ def record_change(game, event, player_id, data, before):
         store.db.session.rollback()
         _needs_snapshot.add(lobby_id)
         print(f"[db] could not record event #{seq} of game {lobby_id}: {e}")
+        return
+    if game["game_state"]["status"] != "playing":      # the game just ended
+        try:
+            store.save_game_stats(store.db.session.get(store.GameRecordModel, lobby_id))
+        except Exception as e:      # the game is saved; its statistics can be redone (backfill)
+            store.db.session.rollback()
+            print(f"[db] could not save the statistics of game {lobby_id}: {e}")
 
 
 def restore_games():
@@ -73,6 +80,9 @@ def restore_games():
         except LookupError as e:
             print(f"[db] no undo history for {lobby_id}: {e}")
     print(f"[db] restored {len(active_games)} unfinished game(s)")
+    added = store.backfill_game_stats()
+    if added:
+        print(f"[db] added the statistics of {added} finished game(s)")
 
     waiting = 0
     for data in store.waiting_lobbies():

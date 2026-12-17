@@ -98,6 +98,25 @@ def register_routes(app):
             return jsonify({"error": "This link doesn't work (any more)"}), 404
         return replay_response(record, shared=True)
 
+    @app.route("/game/<string:game_id>/stats", methods=["GET"])
+    def http_game_stats(game_id):
+        """The statistics of a finished game (the game-over screen), for any
+        logged-in player: once a game is over there is nothing secret in them,
+        and its spectators saw it end too."""
+        if cookie_player() is None:
+            return jsonify({"error": "Not logged in"}), 401
+        stats = store.game_stats(game_id)
+        if stats is None:
+            record = store.db.session.get(store.GameRecordModel, game_id)
+            if record is None or record.status == "playing":
+                return jsonify({"error": "No statistics: the game is not over"}), 404
+            try:                        # ended before statistics existed, or saving them failed
+                stats = store.save_game_stats(record)
+            except (LookupError, ValueError, KeyError) as e:
+                store.db.session.rollback()
+                return jsonify({"error": f"This game's history is damaged: {e}"}), 500
+        return jsonify(stats)
+
     @app.route("/get_game/<string:lob_id>", methods=["GET"])
     @locked
     def get_game_route(lob_id):

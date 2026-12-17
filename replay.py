@@ -52,4 +52,5 @@ def replay_response(record, share_token=None, shared=False):
                     "status": record.status, "result": record.result,
                     "start": _replay_view(first_state, reveal), "decks_revealed": reveal,
                     "undone": len(undone) // 2, "shared": shared, "share_token": share_token,
-                    "start_event": first_event.event, "steps": steps})
+                    "start_event": first_event.event, "steps": steps,
+                    "stats": store.game_stats(record.lobby_id) if reveal else None})
