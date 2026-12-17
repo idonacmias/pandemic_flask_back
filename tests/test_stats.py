@@ -216,9 +216,12 @@ class HighScoreAndProfileTests(unittest.TestCase):
                 stats = {**copy.deepcopy(real_stats.stats), "status": "won", "score": score, "difficulty": difficulty}
                 stats["score_version"] = 2        # as if scored so (the backfill leaves it)
                 store.db.session.add(store.GameStatsModel(
-                    lobby_id=gid, status="won", score=score, difficulty=difficulty, player_count=2,
+                    lobby_id=gid, name=f"Room {gid}", private=private,
+                    status="won", score=score, difficulty=difficulty, player_count=2,
                     turns=real_stats.turns, outbreaks=real_stats.outbreaks,
                     finished_at=real_stats.finished_at, stats=stats))
+                store.db.session.flush()
+                store.db.session.add(store.StatsMemberModel(game_id=gid, player_id=cls.ann.id))
             store.db.session.commit()
 
     def test_high_scores_best_first_with_filters(self):

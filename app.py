@@ -6,6 +6,9 @@ Settings (environment variables):
   SECRET_KEY        Flask's secret key. Without it a random one is made at each
                     start (nothing here needs it to survive a restart: logins
                     use their own cookie, stored in the database)
+  KEEP_FINISHED_DAYS    days a finished game's record is kept after it ended (365)
+  KEEP_UNFINISHED_DAYS  days an unfinished game is kept after its last move (730)
+                        (statistics and scores are kept for good)
   COOKIE_SECURE     1 = send the login cookie over HTTPS only (set it when the
                     site is served over HTTPS)
   DATABASE_URL      see db.py
@@ -18,7 +21,7 @@ from flask_cors import CORS
 from flask_socketio import SocketIO
 
 from db import init_db, upgrade_database
-from games import restore_games
+from games import restore_games, cleanup_every_day
 from lobby_events import register_lobby_events
 from routes import register_routes
 from lib.locking import serialize_handlers
@@ -46,7 +49,8 @@ def create_app():
 
     with app.app_context():
         upgrade_database()     # migrations/: creates or updates the tables
-        restore_games()
+        restore_games()        # (deletes old games first: games.cleanup_old_games)
+    cleanup_every_day(app, socketio)
 
     return app, socketio
 

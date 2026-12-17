@@ -9,7 +9,7 @@ import db as store
 from classes import Lobby
 from lib.event_store import make_diff
 from lib.game_logic import new_game_state, public_view, move_options
-from server_state import players, lobbies, active_games, undo_stacks, store_lobby
+from server_state import players, lobbies, active_games, undo_stacks, store_lobby, chat_history
 
 BACK_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -64,11 +64,45 @@ def record_change(game, event, player_id, data, before):
             print(f"[db] could not save the statistics of game {lobby_id}: {e}")
 
 
+CLEANUP_EVERY = 24 * 3600      # seconds
+
+
+def cleanup_old_games():
+    """Delete old games (db.cleanup_old_games) and forget the unfinished ones
+    among them that are loaded. Call under STATE_LOCK, in an app context."""
+    gone = store.cleanup_old_games()
+    for lobby_id in gone:
+        active_games.pop(lobby_id, None)
+        lobbies.pop(lobby_id, None)
+        chat_history.pop(lobby_id, None)
+        undo_stacks.forget(lobby_id)
+    if gone:
+        print(f"[db] deleted {len(gone)} old game(s); their statistics stay")
+    return gone
+
+
+def cleanup_every_day(app, socketio):
+    """In the background: the cleanup once a day (the first one is at start)."""
+    from lib.locking import STATE_LOCK
+
+    def loop():
+        while True:
+            socketio.sleep(CLEANUP_EVERY)
+            with app.app_context(), STATE_LOCK:
+                try:
+                    cleanup_old_games()
+                except Exception as e:          # try again tomorrow
+                    store.db.session.rollback()
+                    print(f"[db] the cleanup of old games failed: {e}")
+    socketio.start_background_task(loop)
+
+
 def restore_games():
     """Rebuild the unfinished games (and their lobbies) after a restart."""
     imported = store.import_legacy_games()
     if imported:
         print(f"[db] imported {imported} game(s) saved by the old version")
+    cleanup_old_games()                # before loading: no use restoring a game that goes
     lobby_fields = {f.name for f in fields(Lobby)}
     for game in store.unfinished_games():
         lobby_id = game["lobby_id"]
