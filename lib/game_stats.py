@@ -6,11 +6,15 @@ from the states themselves (outbreak counter, cubes left, cures), the log is
 only used for names (which city an epidemic hit). Undone moves are left out,
 as in the replay.
 
-The score (won games only; None for a loss) is there to rank games later:
-    100 per epidemic card in the deck (the difficulty)
+The score (won games only; None for a loss) ranks games in the high scores:
+    100 for the win
   + 10 per card left in the player deck (time to spare)
   + 25 per outbreak below 8
   + 50 per eradicated disease
+  then times the difficulty: x1 Introductory (4 epidemic cards), x1.5
+  Standard (5), x2 Heroic (6). Rounded to a whole number.
+SCORE_VERSION says which formula a saved score used: older ones are worked
+out again from their statistics (rescore).
 """
 from lib.undo import UNDO_MARK
 
@@ -20,14 +24,38 @@ ACTIONS = {"move_player", "build_research_station", "treat_disease", "share_know
            "discover_cure", "take_event"}
 
 
+SCORE_VERSION = 2
+DIFFICULTY_FACTOR = {4: 1, 5: 1.5, 6: 2}
+DIFFICULTY_NAME = {4: "Introductory", 5: "Standard", 6: "Heroic"}
+
+
 def score_parts(difficulty, player_cards_left, outbreaks, eradicated):
-    """[(label, points)] of a won game's score (see the module docstring)."""
-    return [
-        ("epidemic cards", 100 * (difficulty or 0)),
+    """[(label, points)] of a won game's score before the difficulty, and the
+    difficulty's (label, factor) (see the module docstring)."""
+    parts = [
+        ("the win", 100),
         ("cards left in the player deck", 10 * player_cards_left),
         ("outbreaks below 8", 25 * max(MAX_OUTBREAKS - outbreaks, 0)),
         ("eradicated diseases", 50 * eradicated),
     ]
+    factor = (f"{DIFFICULTY_NAME.get(difficulty, '?')} difficulty", DIFFICULTY_FACTOR.get(difficulty, 1))
+    return parts, factor
+
+
+def rescore(stats):
+    """Set the score fields of a game's statistics (with the current formula):
+    score, score_parts, score_factor, score_version. Returns stats."""
+    won = stats["status"] == "won"
+    if won:
+        parts, (label, factor) = score_parts(stats.get("difficulty"), stats.get("player_cards_left", 0),
+                                             stats["outbreaks"], len(stats.get("eradicated", [])))
+        stats["score"] = round(sum(points for _, points in parts) * factor)
+        stats["score_parts"] = [{"label": lab, "points": points} for lab, points in parts]
+        stats["score_factor"] = {"label": label, "factor": factor}
+    else:
+        stats.update(score=None, score_parts=[], score_factor=None)
+    stats["score_version"] = SCORE_VERSION
+    return stats
 
 
 def _new_lines(prev, cur):
@@ -108,11 +136,9 @@ def compute_stats(lobby, history):
     duration = int((ended - started).total_seconds()) if started and ended else None
     difficulty = (lobby or {}).get("difficulty")
     player_cards_left = len(final.get("player_cards", []))
-    won = final["status"] == "won"
-    parts = score_parts(difficulty, player_cards_left, final["outbreaks"], len(eradicated)) if won else []
     turns = final["turn_number"]
 
-    return {
+    return rescore({
         "status": final["status"],
         "result": final.get("result"),
         "difficulty": difficulty,
@@ -132,6 +158,4 @@ def compute_stats(lobby, history):
         "fewest_cubes_left": min_cubes,
         "player_cards_left": player_cards_left,
         "undone_moves": len(undone) // 2,
-        "score": sum(points for _, points in parts) if won else None,
-        "score_parts": [{"label": label, "points": points} for label, points in parts],
-    }
+    })

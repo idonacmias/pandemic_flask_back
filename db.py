@@ -375,8 +375,16 @@ def backfill_game_stats():
     """Stats for finished games that have none (games that ended before
     statistics existed), or older ones without the players' ids (profiles
     need them). Returns how many were added or redone."""
-    have = {row.lobby_id for row in GameStatsModel.query.all()
-            if all("id" in seat for seat in row.stats.get("players", []))}
+    from lib.game_stats import SCORE_VERSION, rescore
+    have = set()
+    for row in GameStatsModel.query.all():
+        if not all("id" in seat for seat in row.stats.get("players", [])):
+            continue
+        have.add(row.lobby_id)
+        if row.stats.get("score_version") != SCORE_VERSION:      # scored with an older formula
+            row.stats = rescore(dict(row.stats))
+            row.score = row.stats["score"]
+    db.session.commit()
     added = 0
     for record in GameRecordModel.query.filter(GameRecordModel.status != "playing").all():
         if record.lobby_id in have:

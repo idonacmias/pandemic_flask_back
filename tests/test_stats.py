@@ -174,8 +174,17 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(stats["fewest_cubes_left"]["Red"], 15)
         self.assertEqual(stats["duration_seconds"], 5 * 60)
         # 100 x 5 epidemic cards + 10 x 7 cards left + 25 x (8 - 2) + 50 x 1 eradicated
-        self.assertEqual(stats["score"], 500 + 70 + 150 + 50)
+        self.assertEqual(stats["score"], (100 + 70 + 150 + 50) * 1.5)        # Standard: x1.5
         self.assertEqual(len(stats["score_parts"]), 4)
+        self.assertEqual(stats["score_factor"], {"label": "Standard difficulty", "factor": 1.5})
+
+    def test_older_scores_are_worked_out_again(self):
+        from lib.game_stats import rescore, SCORE_VERSION
+        old = {"status": "won", "difficulty": 6, "player_cards_left": 3, "outbreaks": 8, "eradicated": [],
+               "score": 630, "score_parts": [{"label": "epidemic cards", "points": 600}]}
+        new = rescore(dict(old))
+        self.assertEqual((new["score"], new["score_version"]), (130 * 2, SCORE_VERSION))
+        self.assertIsNone(rescore({"status": "lost", "outbreaks": 8})["score"])
 
 
 if __name__ == "__main__":
@@ -205,6 +214,7 @@ class HighScoreAndProfileTests(unittest.TestCase):
                 store.db.session.add(store.GameRecordModel(lobby_id=gid, name=f"Room {gid}", lobby=lobby, status="won"))
                 store.db.session.add(store.GameMemberModel(game_id=gid, player_id=cls.ann.id))
                 stats = {**copy.deepcopy(real_stats.stats), "status": "won", "score": score, "difficulty": difficulty}
+                stats["score_version"] = 2        # as if scored so (the backfill leaves it)
                 store.db.session.add(store.GameStatsModel(
                     lobby_id=gid, status="won", score=score, difficulty=difficulty, player_count=2,
                     turns=real_stats.turns, outbreaks=real_stats.outbreaks,
