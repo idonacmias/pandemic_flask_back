@@ -239,7 +239,7 @@ class HighScoreAndProfileTests(unittest.TestCase):
 
     def test_profile(self):
         me = self.ann.http.get("/player/me").get_json()
-        self.assertEqual((me["id"], me["name"]), (self.ann.id, "Ann"))
+        self.assertEqual((me["id"], me["name"], me["account"]), (self.ann.id, "Ann", False))
         self.assertEqual((me["played"], me["won"], me["lost"], me["playing"]), (4, 3, 1, 0))
         self.assertEqual(me["best"], {"score": 900, "lobby_id": "won-b"})
         self.assertEqual(sum(n for _, n in me["roles"]), 4)

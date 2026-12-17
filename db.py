@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timezone
 
 import flask_migrate
+from werkzeug.security import check_password_hash, generate_password_hash
 from flask import current_app
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
@@ -76,12 +77,27 @@ class PlayerModel(db.Model):
 
     id = db.Column(db.String(36), primary_key=True)
     name = db.Column(db.String(80), nullable=False)
-    session_token = db.Column(db.String(64), unique=True, index=True, nullable=False)
+    name_key = db.Column(db.String(80), unique=True, index=True)    # accounts only: the name, lower-cased
+    password_hash = db.Column(db.String(255))                       # None: a guest
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
     last_seen = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
 
+    @property
+    def is_account(self):
+        return self.password_hash is not None
+
     def to_dict(self):
-        return {"id": self.id, "name": self.name}
+        return {"id": self.id, "name": self.name, "account": self.is_account}
+
+
+class SessionModel(db.Model):
+    """A logged-in browser: the token in its cookie. A player may have several."""
+    __tablename__ = "sessions"
+
+    token = db.Column(db.String(64), primary_key=True)
+    player_id = db.Column(db.String(36), db.ForeignKey("players.id"), index=True, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=_now)
+    last_seen = db.Column(db.DateTime(timezone=True), default=_now)
 
 
 class GameRecordModel(db.Model):
@@ -199,29 +215,115 @@ def waiting_lobbies():
 # ── Players ──────────────────────────────────────────────────────────────────
 
 def player_by_token(token):
+    """The player logged in with this session token, or None."""
     if not token:
         return None
-    return PlayerModel.query.filter_by(session_token=token).first()
+    session = db.session.get(SessionModel, token)
+    return db.session.get(PlayerModel, session.player_id) if session else None
 
 
-def login_player(name, token=None):
-    """Log in: with a valid session token keep that player (renaming it),
-    otherwise create a new one. Returns the PlayerModel."""
-    player = player_by_token(token)
-    if player is None:
-        player = PlayerModel(id=str(uuid.uuid4()), name=name, session_token=secrets.token_urlsafe(32))
-        db.session.add(player)
-    else:
-        player.name = name
+def _new_session(player):
+    token = secrets.token_urlsafe(32)
+    db.session.add(SessionModel(token=token, player_id=player.id))
+    return token
+
+
+class AccountError(ValueError):
+    """A login or sign-up that can't be done; the message is for the player."""
+
+
+NAME_MAX = 32
+PASSWORD_MIN = 8
+PASSWORD_MAX = 200
+
+
+def name_key(name):
+    return " ".join(name.split()).casefold()
+
+
+def account_by_name(name):
+    return PlayerModel.query.filter_by(name_key=name_key(name)).first()
+
+
+def _clean_name(name):
+    name = " ".join((name or "").split())
+    if not name:
+        raise AccountError("Name is required")
+    if len(name) > NAME_MAX:
+        raise AccountError(f"Name: at most {NAME_MAX} characters")
+    return name
+
+
+def guest_login(name, token=None):
+    """Play as a guest with this name: the guest of this browser keeps its
+    profile (renamed), otherwise a new guest. A name that belongs to an
+    account is refused. Returns (player, token)."""
+    name = _clean_name(name)
+    owner = account_by_name(name)
+    current = player_by_token(token)
+    if owner is not None and owner is not current:
+        raise AccountError("That name belongs to an account: log in, or choose another name")
+    if current is not None and not current.is_account:
+        current.name = name
+        db.session.commit()
+        return current, token
+    if current is not None:              # was logged in to an account here: not any more
+        logout_player(token)
+    player = PlayerModel(id=str(uuid.uuid4()), name=name)
+    db.session.add(player)
+    token = _new_session(player)
     db.session.commit()
-    return player
+    return player, token
+
+
+def create_account(name, password, token=None):
+    """A new account. If this browser plays as a guest, that guest becomes
+    the account (its games and statistics stay). Returns (player, token)."""
+    name = _clean_name(name)
+    if not PASSWORD_MIN <= len(password or "") <= PASSWORD_MAX:
+        raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
+    if account_by_name(name) is not None:
+        raise AccountError("That name is taken")
+    current = player_by_token(token)
+    if current is not None and not current.is_account:
+        player = current
+    else:
+        player = PlayerModel(id=str(uuid.uuid4()))
+        db.session.add(player)
+        token = None
+    player.name, player.name_key = name, name_key(name)
+    player.password_hash = generate_password_hash(password)
+    if token is None:
+        token = _new_session(player)
+    db.session.commit()
+    return player, token
+
+
+def account_login(name, password):
+    """Log in to an account: a new session (other devices stay logged in).
+    Returns (player, token)."""
+    player = account_by_name(name or "")
+    if player is None or not check_password_hash(player.password_hash, password or ""):
+        raise AccountError("Wrong name or password")
+    token = _new_session(player)
+    db.session.commit()
+    return player, token
+
+
+def change_password(player, old, new):
+    if not check_password_hash(player.password_hash, old or ""):
+        raise AccountError("Wrong password")
+    if not PASSWORD_MIN <= len(new or "") <= PASSWORD_MAX:
+        raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
+    player.password_hash = generate_password_hash(new)
+    db.session.commit()
 
 
 def logout_player(token):
-    """Forget the session: the cookie no longer works (the player and games stay)."""
-    player = player_by_token(token)
-    if player:
-        player.session_token = secrets.token_urlsafe(32)
+    """Forget this browser's session (the player, other devices and games stay)."""
+    session = db.session.get(SessionModel, token) if token else None
+    if session:
+        db.session.delete(session)
         db.session.commit()
 
 
@@ -491,6 +593,7 @@ def player_profile(player_id, viewer_id=None, recent=20):
     return {
         "id": player.id,
         "name": player.name,
+        "account": player.is_account,
         "since": player.created_at.isoformat() if player.created_at else None,
         "played": len(rows),
         "won": wins,

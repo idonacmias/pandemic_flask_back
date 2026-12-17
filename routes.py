@@ -1,5 +1,6 @@
 """The HTTP routes: login with a cookie, the lobby list, replays and share links."""
 import os
+import time
 
 from flask import jsonify, request
 
@@ -12,19 +13,85 @@ from server_state import cookie_player, lobbies_payload, lobbies, active_games
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE") == "1"
 
 
+class FailureLimit:
+    """At most `tries` failures per key (address + account name) in `window`
+    seconds; then the key waits until the oldest failure is old enough."""
+
+    def __init__(self, tries=5, window=300):
+        self.tries, self.window, self.failures = tries, window, {}
+
+    def _recent(self, key):
+        now = time.monotonic()
+        recent = [t for t in self.failures.get(key, []) if now - t < self.window]
+        self.failures[key] = recent
+        return recent
+
+    def blocked(self, key):
+        return len(self._recent(key)) >= self.tries
+
+    def failed(self, key):
+        self._recent(key).append(time.monotonic())
+
+
+login_limit = FailureLimit()
+
+
 def register_routes(app):
     # ── Login with a cookie ──────────────────────────────────────────────────
-    @app.route("/login", methods=["POST"])
-    def http_login():
-        name = ((request.get_json(silent=True) or {}).get("name") or "").strip()
-        if not name:
-            return jsonify({"error": "Name is required"}), 400
-        player = store.login_player(name[:80], request.cookies.get(store.SESSION_COOKIE))
+    def _logged_in(player, token):
         response = jsonify(player.to_dict())
-        response.set_cookie(store.SESSION_COOKIE, player.session_token,
+        response.set_cookie(store.SESSION_COOKIE, token,
                             max_age=store.SESSION_MAX_AGE, httponly=True, samesite="Lax",
                             secure=COOKIE_SECURE or request.is_secure)
         return response
+
+    def _body():
+        return request.get_json(silent=True) or {}
+
+    @app.route("/login", methods=["POST"])
+    def http_login():
+        """{name, password}: log in to an account. {name} alone: play as a guest."""
+        body = _body()
+        name, password = str(body.get("name") or ""), body.get("password")
+        token = request.cookies.get(store.SESSION_COOKIE)
+        try:
+            if password is None:
+                return _logged_in(*store.guest_login(name, token))
+            key = (request.remote_addr, store.name_key(name))
+            if login_limit.blocked(key):
+                return jsonify({"error": "Too many tries: wait a few minutes"}), 429
+            try:
+                return _logged_in(*store.account_login(name, str(password)))
+            except store.AccountError:
+                login_limit.failed(key)
+                raise
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+
+    @app.route("/register", methods=["POST"])
+    def http_register():
+        """{name, password}: a new account (a guest in this browser becomes it)."""
+        body = _body()
+        try:
+            return _logged_in(*store.create_account(str(body.get("name") or ""), str(body.get("password") or ""),
+                                                    request.cookies.get(store.SESSION_COOKIE)))
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+
+    @app.route("/account/password", methods=["POST"])
+    def http_change_password():
+        """{old, new}: change the password of the logged-in account."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        if not player.is_account:
+            return jsonify({"error": "Guests have no password: create an account"}), 400
+        body = _body()
+        try:
+            store.change_password(player, body.get("old"), body.get("new"))
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True})
 
     @app.route("/me", methods=["GET"])
     def http_me():

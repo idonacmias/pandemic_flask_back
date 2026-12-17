@@ -66,6 +66,7 @@ class MigrationTests(_DatabaseCase):
         self.assertEqual(self.differences(), [])
         self.assertIn("waiting_lobbies", inspect(store.db.engine).get_table_names())
         self.assertEqual(store.db.session.execute(text("SELECT name FROM players")).scalars().all(), ["Ann"])
+        self.assertEqual(store.player_by_token("t1").name, "Ann")         # still logged in (0005: sessions)
         self.assertTrue(os.path.exists(f"{self.path}.before-{head}"), "no backup made")
 
 
