@@ -172,6 +172,25 @@ class TableTests(unittest.TestCase):
         self.assertEqual(bob.received("rematch_room")[0]["room"], new)
         lobby = server_state.lobbies[new]
         self.assertEqual((lobby.name, lobby.difficulty, lobby.creator_id), ("Table", 4, ann.id))
+        self.assertFalse(lobby.tutorial)
+
+    def test_tutorial_rooms(self):
+        """The tutorial option reaches the lobby list, the room, the game and a rematch."""
+        ann, bob = self.ann, self.bob
+        ann.emit("create_lobby", name="Learn", difficulty=4, max_player=2, tutorial=True)
+        room = ann.received("lobby_created")[0]["id"]
+        listed = next(lob for lob in bob.http.get("/lobbies").get_json() if lob["lobby_id"] == room)
+        self.assertTrue(listed["tutorial"])
+        ann.emit("join_lobby", lobby_id=room)
+        self.assertTrue(ann.received("room_state")[-1]["tutorial"])
+        bob.emit("join_lobby", lobby_id=room)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        ann.emit("start_game", lobby_id=room)
+        ann.emit("join_game", lobby_id=room)
+        self.assertTrue(ann.received("game_update")[-1]["tutorial"])
+        state(room)["status"] = "lost"
+        ann.emit("rematch", lobby_id=room)
+        self.assertTrue(server_state.lobbies[ann.received("rematch_room")[0]["room"]].tutorial)
 
 
 if __name__ == "__main__":

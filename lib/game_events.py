@@ -258,7 +258,7 @@ def register_game_events(socketio):
             room = str(uuid.uuid4())
             lobbies[room] = Lobby(room, game["name"], player.player_id, player.name, [],
                                   game["difficulty"], game["max_num_players"], game["multi_role"],
-                                  private=bool(game.get("private")))
+                                  private=bool(game.get("private")), tutorial=bool(game.get("tutorial")))
             rematches[lobby_id] = room
             store_lobby(room)
             emit_lobbies(socketio)

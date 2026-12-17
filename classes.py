@@ -41,3 +41,4 @@ class Lobby():
     private : bool = False                       # not in the public list: join by link only
     ready : list = field(default_factory=list)   # members (not the creator) ready to start
     banned : list = field(default_factory=list)  # removed by the creator: can't join again
+    tutorial : bool = False                      # the game shows tips for new players

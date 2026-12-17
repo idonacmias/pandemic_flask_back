@@ -82,6 +82,7 @@ def register_lobby_events(socketio):
         lobby_max_player = _as_int(data.get("max_player"))
         lobby_multi_role = bool(data.get("multi_role"))
         lobby_private = bool(data.get("private"))
+        lobby_tutorial = bool(data.get("tutorial"))
 
         if not lobby_name:
             emit("error", {"msg": "Lobby name required"})
@@ -107,6 +108,7 @@ def register_lobby_events(socketio):
             lobby_max_player,
             lobby_multi_role,
             private=lobby_private,
+            tutorial=lobby_tutorial,
         )
         lobbies[lobby_id] = lobby
         store_lobby(lobby_id)

@@ -103,6 +103,7 @@ def room_payload(lobby_id):
         "multi_role": bool(lobby.multi_role),
         "roles": list(ROLES),
         "private": bool(lobby.private),
+        "tutorial": bool(lobby.tutorial),
         "ready": [pid for pid in lobby.ready if pid in lobby.members],
         "max_players": lobby.max_num_players,
         "started": lobby_id in active_games,
