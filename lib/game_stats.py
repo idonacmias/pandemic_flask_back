@@ -57,6 +57,7 @@ def compute_stats(lobby, history):
               "cards_shared": 0, "cures": 0, "events_played": 0, "stations_built": 0}
              for p in start["players"]]
     for seat, p in zip(seats, final["players"]):
+        seat["id"] = p["id"]                     # the player's account (profiles)
         seat["name"] = p["name"]                 # whoever sits there at the end
         seat["role"] = p["role"]
 

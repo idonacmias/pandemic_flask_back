@@ -373,8 +373,10 @@ def game_stats(game_id):
 
 def backfill_game_stats():
     """Stats for finished games that have none (games that ended before
-    statistics existed). Returns how many were added."""
-    have = {lobby_id for (lobby_id,) in db.session.query(GameStatsModel.lobby_id)}
+    statistics existed), or older ones without the players' ids (profiles
+    need them). Returns how many were added or redone."""
+    have = {row.lobby_id for row in GameStatsModel.query.all()
+            if all("id" in seat for seat in row.stats.get("players", []))}
     added = 0
     for record in GameRecordModel.query.filter(GameRecordModel.status != "playing").all():
         if record.lobby_id in have:
@@ -386,6 +388,112 @@ def backfill_game_stats():
             db.session.rollback()
             print(f"[db] no statistics for game {record.lobby_id}: {e}")
     return added
+
+
+# ── High scores and profiles ─────────────────────────────────────────────────
+
+def _team(stats):
+    return [{"id": seat.get("id"), "name": seat["name"], "role": seat["role"]} for seat in stats["players"]]
+
+
+def _game_row(stats_row, record):
+    """A finished game in a list: what the high scores and profiles show.
+    A private room's name stays private."""
+    private = bool((record.lobby or {}).get("private"))
+    return {
+        "lobby_id": record.lobby_id,
+        "name": None if private else record.name,
+        "private": private,
+        "status": stats_row.status,
+        "score": stats_row.score,
+        "difficulty": stats_row.difficulty,
+        "player_count": stats_row.player_count,
+        "turns": stats_row.turns,
+        "outbreaks": stats_row.outbreaks,
+        "duration_seconds": stats_row.duration_seconds,
+        "finished_at": stats_row.finished_at.isoformat() if stats_row.finished_at else None,
+        "team": _team(stats_row.stats),
+    }
+
+
+def can_watch(record, player_id):
+    """May this player watch the game's replay? Its players may; anyone
+    logged in may once it is over, unless the room was private."""
+    if is_member(record.lobby_id, player_id):
+        return True
+    return record.status != "playing" and not (record.lobby or {}).get("private")
+
+
+def high_scores(difficulty=None, player_count=None, limit=20, viewer_id=None):
+    """The best won games: highest score first, the earlier on a tie."""
+    q = (db.session.query(GameStatsModel, GameRecordModel)
+         .join(GameRecordModel, GameRecordModel.lobby_id == GameStatsModel.lobby_id)
+         .filter(GameStatsModel.status == "won", GameStatsModel.score.isnot(None)))
+    if difficulty:
+        q = q.filter(GameStatsModel.difficulty == difficulty)
+    if player_count:
+        q = q.filter(GameStatsModel.player_count == player_count)
+    rows = q.order_by(GameStatsModel.score.desc(), GameStatsModel.finished_at.asc()).limit(limit).all()
+    out = []
+    for rank, (stats_row, record) in enumerate(rows, start=1):
+        row = _game_row(stats_row, record)
+        row["rank"] = rank
+        row["replay"] = viewer_id is not None and can_watch(record, viewer_id)
+        if row["private"] and viewer_id and is_member(record.lobby_id, viewer_id):
+            row["name"] = record.name           # their own private room: they know its name
+        out.append(row)
+    return out
+
+
+def player_profile(player_id, viewer_id=None, recent=20):
+    """A player's record: finished games, wins, their usual role, best score,
+    totals of what they did, and their latest games. None if no such player."""
+    player = db.session.get(PlayerModel, player_id)
+    if player is None:
+        return None
+    rows = (db.session.query(GameStatsModel, GameRecordModel)
+            .join(GameRecordModel, GameRecordModel.lobby_id == GameStatsModel.lobby_id)
+            .join(GameMemberModel, GameMemberModel.game_id == GameRecordModel.lobby_id)
+            .filter(GameMemberModel.player_id == player_id)
+            .order_by(GameStatsModel.finished_at.desc()).all())
+    totals = {k: 0 for k in ("actions", "moves", "cubes_removed", "cards_shared", "cures",
+                             "events_played", "stations_built")}
+    roles, by_difficulty, games = {}, {}, []
+    best = None
+    for stats_row, record in rows:
+        seat = next((s for s in stats_row.stats["players"] if s.get("id") == player_id), None)
+        if seat:
+            roles[seat["role"]] = roles.get(seat["role"], 0) + 1
+            for k in totals:
+                totals[k] += seat.get(k, 0)
+        d = by_difficulty.setdefault(str(stats_row.difficulty), {"played": 0, "won": 0})
+        d["played"] += 1
+        d["won"] += stats_row.status == "won"
+        if stats_row.score is not None and (best is None or stats_row.score > best["score"]):
+            best = {"score": stats_row.score, "lobby_id": record.lobby_id}
+        if len(games) < recent:
+            row = _game_row(stats_row, record)
+            row["name"] = record.name if (not row["private"] or (viewer_id and is_member(record.lobby_id, viewer_id))) else None
+            row["role"] = seat["role"] if seat else None
+            row["replay"] = viewer_id is not None and can_watch(record, viewer_id)
+            games.append(row)
+    wins = sum(1 for s, _ in rows if s.status == "won")
+    playing = (GameRecordModel.query.join(GameMemberModel)
+               .filter(GameMemberModel.player_id == player_id, GameRecordModel.status == "playing").count())
+    return {
+        "id": player.id,
+        "name": player.name,
+        "since": player.created_at.isoformat() if player.created_at else None,
+        "played": len(rows),
+        "won": wins,
+        "lost": len(rows) - wins,
+        "playing": playing,
+        "best": best,
+        "roles": sorted(([r, n] for r, n in roles.items()), key=lambda x: -x[1]),
+        "by_difficulty": by_difficulty,
+        "totals": totals,
+        "games": games,
+    }
 
 
 def unfinished_games():

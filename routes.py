@@ -70,11 +70,45 @@ def register_routes(app):
 
     @app.route("/replay/<string:game_id>", methods=["GET"])
     def http_replay(game_id):
-        """A recorded game, for the replay page - only for the game's players."""
-        record, error = _member_record(game_id)
-        if error:
-            return error
-        return replay_response(record, share_token=record.share_token)
+        """A recorded game, for the replay page: for the game's players, and
+        once it is over for anyone logged in, unless the room was private
+        (the high scores and profiles link to it). Only the players get the
+        share link."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        record = store.db.session.get(store.GameRecordModel, game_id)
+        if record is None or not store.can_watch(record, player.id):
+            return jsonify({"error": "Game not found"}), 404
+        if store.is_member(game_id, player.id):
+            return replay_response(record, share_token=record.share_token)
+        return replay_response(record, shared=True)
+
+    # ── High scores and profiles ─────────────────────────────────────────────
+
+    @app.route("/highscores", methods=["GET"])
+    def http_high_scores():
+        """The best won games. ?difficulty=4|5|6 &players=2|3|4 &limit=1..100"""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        def number(name, allowed):
+            value = request.args.get(name, type=int)
+            return value if value in allowed else None
+        limit = min(max(request.args.get("limit", default=20, type=int), 1), 100)
+        return jsonify({"games": store.high_scores(number("difficulty", (4, 5, 6)), number("players", (2, 3, 4)),
+                                                   limit, viewer_id=player.id)})
+
+    @app.route("/player/<string:player_id>", methods=["GET"])
+    def http_profile(player_id):
+        """A player's profile (/player/me: your own)."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        profile = store.player_profile(player.id if player_id == "me" else player_id, viewer_id=player.id)
+        if profile is None:
+            return jsonify({"error": "No such player"}), 404
+        return jsonify(profile)
 
     @app.route("/replay/<string:game_id>/share", methods=["POST", "DELETE"])
     def http_share(game_id):

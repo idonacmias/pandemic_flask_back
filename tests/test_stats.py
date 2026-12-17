@@ -180,3 +180,92 @@ class ComputeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HighScoreAndProfileTests(unittest.TestCase):
+    """/highscores, /player/<id>, and who may watch a replay. One real game
+    (lost), and won ones made from copies of its records with a score."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ann, cls.bob, cls.dan = Client("Ann"), Client("Bob"), Client("Dan")
+        cls.room = cls.ann.new_room("Real", 5)
+        for c in (cls.ann, cls.bob):
+            c.emit("join_lobby", lobby_id=cls.room)
+        cls.bob.emit("set_ready", lobby_id=cls.room, ready=True)
+        cls.ann.emit("start_game", lobby_id=cls.room)
+        play_until_the_end([cls.ann, cls.bob], cls.room)
+        # won copies: (id, score, difficulty, private)
+        with app.app_context():
+            real = store.db.session.get(store.GameRecordModel, cls.room)
+            real_stats = store.db.session.get(store.GameStatsModel, cls.room)
+            for gid, score, difficulty, private in (("won-a", 700, 5, False), ("won-b", 900, 6, False),
+                                                    ("won-c", 800, 6, True)):
+                lobby = {**real.lobby, "private": private, "difficulty": difficulty}
+                store.db.session.add(store.GameRecordModel(lobby_id=gid, name=f"Room {gid}", lobby=lobby, status="won"))
+                store.db.session.add(store.GameMemberModel(game_id=gid, player_id=cls.ann.id))
+                stats = {**copy.deepcopy(real_stats.stats), "status": "won", "score": score, "difficulty": difficulty}
+                store.db.session.add(store.GameStatsModel(
+                    lobby_id=gid, status="won", score=score, difficulty=difficulty, player_count=2,
+                    turns=real_stats.turns, outbreaks=real_stats.outbreaks,
+                    finished_at=real_stats.finished_at, stats=stats))
+            store.db.session.commit()
+
+    def test_high_scores_best_first_with_filters(self):
+        games = self.dan.http.get("/highscores").get_json()["games"]
+        self.assertEqual([(g["rank"], g["score"]) for g in games], [(1, 900), (2, 800), (3, 700)])
+        self.assertEqual({p["name"] for p in games[0]["team"]}, {"Ann", "Bob"})
+        self.assertTrue(all(p["id"] for p in games[0]["team"]))
+        private = games[1]
+        self.assertEqual((private["private"], private["name"], private["replay"]), (True, None, False))
+        self.assertEqual(games[0]["replay"], True)                 # over and public: anyone may watch
+        mine = self.ann.http.get("/highscores").get_json()["games"][1]
+        self.assertEqual((mine["name"], mine["replay"]), ("Room won-c", True))   # her own private room
+        only5 = self.dan.http.get("/highscores?difficulty=5").get_json()["games"]
+        self.assertEqual([g["lobby_id"] for g in only5], ["won-a"])
+        self.assertEqual(self.dan.http.get("/highscores?players=3").get_json()["games"], [])
+        self.assertEqual(len(self.dan.http.get("/highscores?limit=1").get_json()["games"]), 1)
+        self.assertEqual(app.test_client().get("/highscores").status_code, 401)
+
+    def test_profile(self):
+        me = self.ann.http.get("/player/me").get_json()
+        self.assertEqual((me["id"], me["name"]), (self.ann.id, "Ann"))
+        self.assertEqual((me["played"], me["won"], me["lost"], me["playing"]), (4, 3, 1, 0))
+        self.assertEqual(me["best"], {"score": 900, "lobby_id": "won-b"})
+        self.assertEqual(sum(n for _, n in me["roles"]), 4)
+        self.assertEqual(me["by_difficulty"]["6"], {"played": 2, "won": 2})
+        self.assertGreater(me["totals"]["moves"], 0)
+        self.assertEqual(len(me["games"]), 4)
+        self.assertTrue(all(g["role"] for g in me["games"]))
+        bob = self.dan.http.get(f"/player/{self.bob.id}").get_json()
+        self.assertEqual((bob["played"], bob["won"]), (1, 0))      # the copies count only Ann as a member
+        self.assertEqual(self.dan.http.get("/player/nobody").status_code, 404)
+        self.assertEqual(app.test_client().get("/player/me").status_code, 401)
+
+    def test_who_may_watch_a_replay(self):
+        r = self.dan.http.get(f"/replay/{self.room}")              # not his game, but over and public
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.get_json()["shared"], r.get_json()["share_token"], r.get_json()["lobby_id"]),
+                         (True, None, None))
+        self.assertEqual(self.ann.http.get(f"/replay/{self.room}").get_json()["shared"], False)
+        self.assertEqual(self.dan.http.get("/replay/won-c").status_code, 404)   # a private room
+        carl, eve = Client("Carl"), Client("Eve")
+        room = carl.new_room("Going", 4)
+        for c in (carl, eve):
+            c.emit("join_lobby", lobby_id=room)
+        eve.emit("set_ready", lobby_id=room, ready=True)
+        carl.emit("start_game", lobby_id=room)
+        self.assertEqual(self.dan.http.get(f"/replay/{room}").status_code, 404)  # still being played
+        self.assertEqual(carl.http.get(f"/replay/{room}").status_code, 200)
+
+    def test_backfill_adds_the_players_ids(self):
+        with app.app_context():
+            row = store.db.session.get(store.GameStatsModel, self.room)
+            stats = copy.deepcopy(row.stats)
+            for seat in stats["players"]:
+                del seat["id"]
+            row.stats = stats
+            store.db.session.commit()
+            self.assertGreaterEqual(store.backfill_game_stats(), 1)
+            ids = {seat["id"] for seat in store.db.session.get(store.GameStatsModel, self.room).stats["players"]}
+        self.assertEqual(ids, {self.ann.id, self.bob.id})
