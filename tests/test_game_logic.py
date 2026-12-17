@@ -241,11 +241,11 @@ class ActionTests(unittest.TestCase):
 
     def test_ops_expert_flight(self):
         p = setup_turn(self.s, role=g.OPERATIONS_EXPERT, hand=["Tokyo", "Lima"])
-        g.move_player(self.s, "p0", "Cairo", move_type=g.OPERATIONS_FLIGHT, card_name="Lima")
-        self.assertEqual(p["city"], "Cairo")
+        g.move_player(self.s, "p0", "Tel Aviv", move_type=g.OPERATIONS_FLIGHT, card_name="Lima")
+        self.assertEqual(p["city"], "Tel Aviv")
         p["city"] = "Atlanta"
         with self.assertRaises(IllegalMove):  # once per turn
-            g.move_player(self.s, "p0", "Cairo", move_type=g.OPERATIONS_FLIGHT)
+            g.move_player(self.s, "p0", "Tel Aviv", move_type=g.OPERATIONS_FLIGHT)
 
     def test_contingency_planner(self):
         p = setup_turn(self.s, role=g.CONTINGENCY_PLANNER)
