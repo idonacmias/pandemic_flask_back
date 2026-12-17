@@ -10,7 +10,7 @@ dependencies = [
     "flask-migrate>=4.1.0",
     "flask-socketio>=5.6.1",
     "flask-sqlalchemy>=3.1.1",
-    "python-engineio>=4.13.1",
+    "python-engineio>=4.15.3",   # 4.15: websockets end cleanly under the dev server
     "python-socketio>=5.16.1",
     "simple-websocket>=1.1.0",
 ]
