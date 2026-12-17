@@ -47,10 +47,19 @@ def store_lobby(lobby_id):
         print(f"[db] could not store lobby {lobby_id}: {e}")
 
 
-def lobbies_payload():
+def visible_to(lobby, player_id):
+    """Private lobbies are listed only for their members."""
+    return not lobby.private or player_id in lobby.members
+
+
+def lobbies_payload(player_id=None):
+    """The lobby list as `player_id` may see it."""
     result = []
     for lobby in lobbies.values():
+        if not visible_to(lobby, player_id):
+            continue
         lobby_dict = asdict(lobby)
+        lobby_dict.pop("banned", None)
         creator = next(
             (player for player in players.values() if player.player_id == lobby.creator_id),
             None,
@@ -59,6 +68,16 @@ def lobbies_payload():
         lobby_dict["started"] = lobby.lobby_id in active_games
         result.append(lobby_dict)
     return result
+
+
+def emit_lobbies(socketio):
+    """Send every connected player the lobby list they may see."""
+    for sid, player in list(players.items()):
+        socketio.emit("lobbies_updated", lobbies_payload(player.player_id), to=sid)
+
+
+def sids_of(player_id):
+    return [sid for sid, p in players.items() if p.player_id == player_id]
 
 
 def room_payload(lobby_id):
@@ -83,4 +102,42 @@ def room_payload(lobby_id):
         "members": members_detail,
         "multi_role": bool(lobby.multi_role),
         "roles": list(ROLES),
+        "private": bool(lobby.private),
+        "ready": [pid for pid in lobby.ready if pid in lobby.members],
+        "max_players": lobby.max_num_players,
+        "started": lobby_id in active_games,
     }
+
+
+# ── Who has a game open, seats offered to newcomers, rematches ──────────────
+# (memory only: after a restart everyone simply opens the game again)
+watchers = defaultdict(dict)    # lobby id -> {sid: player id} of sockets on the game page
+open_seats = defaultdict(list)  # lobby id -> seats (player ids) a newcomer may take
+rematches = {}                  # finished game's lobby id -> the new room's id
+
+
+def game_player_ids(lobby_id):
+    game = active_games.get(lobby_id)
+    return [p["id"] for p in game["game_state"]["players"]] if game else []
+
+
+def is_online(lobby_id, player_id):
+    """Has the player this game open (in some tab)?"""
+    return player_id in watchers[lobby_id].values()
+
+
+def presence_payload(lobby_id):
+    seats = game_player_ids(lobby_id)
+    names = {p.player_id: p.name for p in players.values()}
+    spectators = sorted({names.get(pid, "?") for pid in watchers[lobby_id].values() if pid not in seats})
+    return {
+        "lobby_id": lobby_id,
+        "online": [pid for pid in seats if is_online(lobby_id, pid)],
+        "spectators": spectators,
+        "open_seats": [pid for pid in open_seats[lobby_id] if pid in seats],
+        "rematch": rematches.get(lobby_id) if rematches.get(lobby_id) in lobbies else None,
+    }
+
+
+def emit_presence(socketio, lobby_id):
+    socketio.emit("presence", presence_payload(lobby_id), to=lobby_id)

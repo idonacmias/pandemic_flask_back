@@ -551,6 +551,26 @@ def _apply_move(state, mover, pawn, target_city, kind, card):
     _spend_action(state)
 
 
+def take_seat(state, new_id, seat_id, new_name):
+    """A newcomer takes over the seat (pawn, role, hand) of a player who left.
+    Not an action: it can happen at any time and costs nothing."""
+    seat = next((p for p in state["players"] if p["id"] == seat_id), None)
+    if seat is None:
+        raise IllegalMove("no such player in this game")
+    if any(p["id"] == new_id for p in state["players"]):
+        raise IllegalMove("you already play in this game")
+    old_name = seat["name"]
+    seat["id"], seat["name"] = new_id, new_name
+    if state.get("pending_discard") == seat_id:
+        state["pending_discard"] = new_id
+    request = state.get("pending_request")
+    if request:
+        for key in ("from_id", "pawn_id"):
+            if request.get(key) == seat_id:
+                request[key] = new_id
+    _log(state, f"{new_name} takes over {old_name}'s seat ({seat['role']})")
+
+
 def answer_request(state, player_id, accept):
     """The asked player accepts/declines the Dispatcher's move; the Dispatcher
     may withdraw it (accept=False)."""

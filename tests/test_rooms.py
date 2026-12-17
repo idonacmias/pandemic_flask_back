@@ -1,0 +1,178 @@
+"""Rooms and who is at the table: private rooms, the ready check, kicking,
+watching a game, playing for an absent player, taking over a seat, rematch.
+Run from back/:  python -m unittest discover tests"""
+import os
+import tempfile
+import unittest
+
+_tmp = tempfile.TemporaryDirectory()
+os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/rooms.db"
+from app import app, socketio            # noqa: E402  (after DATABASE_URL)
+import db as store                        # noqa: E402
+import server_state                       # noqa: E402
+from tools.verify_games import verify_record  # noqa: E402
+os.environ.pop("DATABASE_URL", None)
+
+
+class Client:
+    def __init__(self, name):
+        self.http = app.test_client()
+        self.http.post("/login", json={"name": name})
+        self.io = socketio.test_client(app, flask_test_client=self.http)
+        self.id = self.http.get("/me").get_json()["id"]
+
+    def emit(self, event, **data):
+        self.io.emit(event, data)
+
+    def received(self, name):
+        """The payloads of `name` received since the last call (and drop the rest)."""
+        return [m["args"][0] for m in self.io.get_received() if m["name"] == name]
+
+
+def new_room(host, private=False):
+    host.emit("create_lobby", name="Table", difficulty=4, max_player=4, private=private)
+    room = host.received("lobby_created")[0]["id"]
+    host.emit("join_lobby", lobby_id=room)
+    return room
+
+
+def started_game(host, *others):
+    room = new_room(host)
+    for c in others:
+        c.emit("join_lobby", lobby_id=room)
+        c.emit("set_ready", lobby_id=room, ready=True)
+    host.emit("start_game", lobby_id=room)
+    for c in (host, *others):
+        c.emit("join_game", lobby_id=room)
+        c.io.get_received()
+    return room
+
+
+def state(room):
+    return server_state.active_games[room]["game_state"]
+
+
+def current(room):
+    s = state(room)
+    return s["players"][s["current_player"]]
+
+
+class RoomTests(unittest.TestCase):
+    def test_private_rooms_are_listed_only_for_their_members(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann, private=True)
+        ids = lambda c: [lob["lobby_id"] for lob in c.http.get("/lobbies").get_json()]
+        self.assertIn(room, ids(ann))
+        self.assertNotIn(room, ids(bob))
+        self.assertNotIn(room, [lob["lobby_id"] for lob in bob.received("lobbies_updated")[-1]])
+        # ... but the link works
+        info = bob.http.get(f"/lobby/{room}").get_json()
+        self.assertEqual((info["name"], info["started"], info["member"]), ("Table", False, False))
+        bob.emit("join_lobby", lobby_id=room)
+        self.assertIn(room, ids(bob))
+
+    def test_the_game_starts_when_everyone_is_ready(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        ann.emit("start_game", lobby_id=room)
+        self.assertIn("Bob", ann.received("game_error")[0]["msg"])
+        self.assertNotIn(room, server_state.active_games)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        self.assertEqual(ann.received("room_state")[-1]["ready"], [bob.id])
+        ann.emit("start_game", lobby_id=room)
+        self.assertIn(room, server_state.active_games)
+
+    def test_the_host_can_remove_a_player_who_cannot_come_back(self):
+        ann, bob, cid = Client("Ann"), Client("Bob"), Client("Cid")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        cid.emit("kick_player", lobby_id=room, player_id=bob.id)        # not the host
+        self.assertIn(bob.id, server_state.lobbies[room].members)
+        ann.emit("kick_player", lobby_id=room, player_id=bob.id)
+        self.assertNotIn(bob.id, server_state.lobbies[room].members)
+        self.assertEqual(bob.received("kicked")[0]["lobby_id"], room)
+        bob.emit("join_lobby", lobby_id=room)
+        self.assertIn("removed", bob.received("error")[0]["msg"])
+        self.assertNotIn(bob.id, server_state.lobbies[room].members)
+
+
+class TableTests(unittest.TestCase):
+    def setUp(self):
+        self.ann, self.bob, self.dan = Client("Ann"), Client("Bob"), Client("Dan")
+        self.room = started_game(self.ann, self.bob)
+
+    def test_anyone_can_watch_and_chat_but_not_play(self):
+        dan, room = self.dan, self.room
+        dan.emit("join_game", lobby_id=room)
+        self.assertEqual(dan.received("game_update")[0]["lobby_id"], room)
+        presence = self.ann.received("presence")[-1]
+        self.assertEqual(presence["spectators"], ["Dan"])
+        self.assertCountEqual(presence["online"], [self.ann.id, self.bob.id])
+        dan.emit("send_message", lobby_id=room, text="go team")
+        self.assertEqual(self.ann.received("new_message")[0]["user_name"], "Dan (watching)")
+        dan.emit("pass_turn", lobby_id=room)
+        self.assertIn("not in this game", dan.received("game_error")[0]["msg"])
+
+    def test_a_player_can_play_for_an_absent_one(self):
+        room = self.room
+        me = {self.ann.id: self.ann, self.bob.id: self.bob}
+        absent = current(room)["id"]
+        other = self.bob if absent == self.ann.id else self.ann
+        # while they are here: no
+        other.emit("pass_turn", lobby_id=room, as_player=absent)
+        self.assertIn("is here", other.received("game_error")[0]["msg"])
+        me[absent].emit("leave_game", lobby_id=room)
+        self.assertEqual(other.received("presence")[-1]["online"], [other.id])
+        other.emit("pass_turn", lobby_id=room, as_player=absent)
+        self.assertEqual(other.received("game_error"), [])
+        self.assertNotEqual(state(room)["phase"], "actions")
+        with app.app_context():
+            event = store.db.session.get(store.GameRecordModel, room).events.all()[-1]
+            self.assertEqual((event.event, event.player_id, event.data["covered_by"]),
+                             ("pass_turn", absent, other.id))
+
+    def test_someone_new_can_take_an_offered_seat(self):
+        ann, bob, dan, room = self.ann, self.bob, self.dan, self.room
+        dan.emit("join_game", lobby_id=room)
+        dan.emit("take_seat", lobby_id=room, player_id=bob.id)        # not offered
+        self.assertIn("isn't free", dan.received("game_error")[0]["msg"])
+        ann.emit("open_seat", lobby_id=room, player_id=bob.id)        # Bob is here
+        self.assertIn("is here", ann.received("game_error")[0]["msg"])
+        bob.io.disconnect()
+        ann.emit("open_seat", lobby_id=room, player_id=bob.id)
+        self.assertEqual(dan.received("presence")[-1]["open_seats"], [bob.id])
+        dan.emit("take_seat", lobby_id=room, player_id=bob.id)
+        self.assertEqual(dan.received("game_error"), [])
+        ids = [p["id"] for p in state(room)["players"]]
+        self.assertIn(dan.id, ids)
+        self.assertNotIn(bob.id, ids)
+        self.assertIn("Dan takes over Bob's seat", state(room)["log"][0])
+        with app.app_context():
+            self.assertTrue(store.is_member(room, dan.id))
+        # Dan plays on, and the recorded game still replays exactly
+        if current(room)["id"] == dan.id:
+            dan.emit("pass_turn", lobby_id=room)
+        else:
+            ann.emit("pass_turn", lobby_id=room)
+        self.assertNotEqual(state(room)["phase"], "actions")
+        with app.app_context():
+            _, problems = verify_record(store.db.session.get(store.GameRecordModel, room))
+        self.assertEqual(problems, [])
+
+    def test_rematch_opens_one_room_for_everyone(self):
+        ann, bob, room = self.ann, self.bob, self.room
+        ann.emit("rematch", lobby_id=room)
+        self.assertIn("isn't over", ann.received("game_error")[0]["msg"])
+        state(room)["status"] = "lost"
+        ann.emit("rematch", lobby_id=room)
+        new = ann.received("rematch_room")[0]["room"]
+        self.assertEqual(bob.received("presence")[-1]["rematch"], new)
+        bob.emit("rematch", lobby_id=room)
+        self.assertEqual(bob.received("rematch_room")[0]["room"], new)
+        lobby = server_state.lobbies[new]
+        self.assertEqual((lobby.name, lobby.difficulty, lobby.creator_id), ("Table", 4, ann.id))
+
+
+if __name__ == "__main__":
+    unittest.main()

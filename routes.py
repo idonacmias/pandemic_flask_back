@@ -7,7 +7,7 @@ import db as store
 from games import get_game, public_game
 from lib.locking import locked
 from replay import replay_response
-from server_state import cookie_player, lobbies_payload
+from server_state import cookie_player, lobbies_payload, lobbies, active_games
 
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE") == "1"
 
@@ -43,7 +43,20 @@ def register_routes(app):
     @app.route("/lobbies", methods=["GET"])
     @locked
     def get_lobbies():
-        return jsonify(lobbies_payload())
+        player = cookie_player()
+        return jsonify(lobbies_payload(player.id if player else None))
+
+    @app.route("/lobby/<string:lobby_id>", methods=["GET"])
+    @locked
+    def get_lobby(lobby_id):
+        """What an invite link leads to: the room, or its game once started."""
+        lobby = lobbies.get(lobby_id)
+        if lobby is None:
+            return jsonify({"error": "This room no longer exists"}), 404
+        player = cookie_player()
+        return jsonify({"id": lobby_id, "name": lobby.name, "started": lobby_id in active_games,
+                        "member": bool(player and player.id in lobby.members),
+                        "banned": bool(player and player.id in lobby.banned)})
 
     def _member_record(game_id):
         """(record, None) for a game of the logged-in player, else (None, error response)."""

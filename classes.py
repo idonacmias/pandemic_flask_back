@@ -38,3 +38,6 @@ class Lobby():
     max_num_players : int
     multi_role : bool
     roles : dict = field(default_factory=dict)   # player_id -> chosen role ("" = random)
+    private : bool = False                       # not in the public list: join by link only
+    ready : list = field(default_factory=list)   # members (not the creator) ready to start
+    banned : list = field(default_factory=list)  # removed by the creator: can't join again

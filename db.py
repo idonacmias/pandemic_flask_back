@@ -317,6 +317,13 @@ def game_by_share_token(token):
     return record if record is not None and record.status != "playing" else None
 
 
+def add_member(game_id, player_id):
+    """Someone took over a seat: the game is theirs too (their list, replays)."""
+    if db.session.get(PlayerModel, player_id) and not is_member(game_id, player_id):
+        db.session.add(GameMemberModel(game_id=game_id, player_id=player_id))
+        db.session.commit()
+
+
 def is_member(game_id, player_id):
     return db.session.get(GameMemberModel, (game_id, player_id)) is not None
 

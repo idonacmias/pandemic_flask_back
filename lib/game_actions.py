@@ -39,7 +39,12 @@ HANDLERS = {
     "infect_cities": lambda s, p, d: rules.infect_cities(s, p),
     "discard_card": lambda s, p, d: rules.discard_card(s, p, d.get("card")),
     "play_event": _play_event,
+    # not an action: someone new takes the seat of a player who left
+    # (sent by the newcomer, so not registered like the others: see game_events)
+    "take_seat": lambda s, p, d: rules.take_seat(s, p, d.get("seat"), d.get("name") or "?"),
 }
+
+SEAT_EVENTS = {"take_seat"}
 
 
 def run_action(state, event, player_id, data):

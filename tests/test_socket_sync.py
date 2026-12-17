@@ -27,6 +27,7 @@ class SocketSyncTests(unittest.TestCase):
         lobby_id = [m for m in ann.get_received() if m["name"] == "lobby_created"][0]["args"][0]["id"]
         for c in (ann, bob):
             c.emit("join_lobby", {"lobby_id": lobby_id})
+        bob.emit("set_ready", {"lobby_id": lobby_id, "ready": True})
         ann.emit("start_game", {"lobby_id": lobby_id})
         bob.emit("join_game", {"lobby_id": lobby_id})
         by_id = {}

@@ -28,16 +28,33 @@ Events (payload fields besides lobby_id):
                                            the top 6 infection cards; needs the Forecast card)
   play_event                card, city?, pawn_id?, infection_card?, order?, remove_city?
                             (only in the action phase, or between two epidemics drawn in a row)
+
+Any command (and undo / forecast_peek) may carry as_player: a player of the
+game who doesn't have it open - another player plays for them ("covering").
+
+Who is there (sent to the room as "presence", see server_state.presence_payload):
+  join_game / leave_game    open / close the game page (anyone may watch)
+  open_seat                 player_id: a player offers an absent player's seat
+  close_seat                player_id: ... and takes the offer back
+  take_seat                 player_id: someone not in the game takes an offered
+                            seat (a recorded command: rules.take_seat)
+  rematch                   a player of a finished game opens a new room with
+                            the same settings; the others get its id
 """
+import uuid
 import copy
 
 from flask import request
-from flask_socketio import emit, join_room
+from flask_socketio import emit, join_room, leave_room
 
+import db as store
+from classes import Lobby
 from games import load_game, record_change, broadcast_update, full_update
-from server_state import players, lobbies, active_games, undo_stacks, chat_history
+from server_state import (players, lobbies, active_games, undo_stacks, chat_history, watchers,
+                          open_seats, rematches, is_online, emit_presence,
+                          store_lobby, emit_lobbies)
 
-from .game_actions import HANDLERS, run_action
+from .game_actions import HANDLERS, SEAT_EVENTS, run_action
 from . import game_logic as rules
 from .game_logic import IllegalMove
 
@@ -45,6 +62,22 @@ from .game_logic import IllegalMove
 def _error(msg):
     emit("game_error", {"msg": msg})
     emit("error", {"msg": msg})
+
+
+def _acting_for(state, lobby_id, player, data):
+    """(player id, name) the command is for: the sender, or with as_player an
+    absent player of the game the sender covers for. Raises IllegalMove."""
+    ids = {p["id"]: p["name"] for p in state["players"]}
+    if player.player_id not in ids:
+        raise IllegalMove("You are not in this game")
+    target = data.get("as_player")
+    if not target or target == player.player_id:
+        return player.player_id, player.name
+    if target not in ids:
+        raise IllegalMove("No such player in this game")
+    if is_online(lobby_id, target):
+        raise IllegalMove(f"{ids[target]} is here: they play for themselves")
+    return target, ids[target]
 
 
 def register_game_events(socketio):
@@ -63,23 +96,27 @@ def register_game_events(socketio):
                 _error("Invalid game or user")
                 return
             state = game["game_state"]
-            if not any(p["id"] == player.player_id for p in state["players"]):
-                _error("You are not in this game")
+            try:
+                acting_id, _ = _acting_for(state, lobby_id, player, data)
+            except IllegalMove as e:
+                _error(str(e))
                 return
 
             was_playing = state["status"] == "playing"
             before = copy.deepcopy(state)
-            payload = {k: v for k, v in data.items() if k != "lobby_id"}
+            payload = {k: v for k, v in data.items() if k not in ("lobby_id", "as_player")}
+            if acting_id != player.player_id:
+                payload["covered_by"] = player.player_id     # (only a note: the rules ignore it)
             try:
-                run_action(state, name, player.player_id, payload)
+                run_action(state, name, acting_id, payload)
             except IllegalMove as e:
                 _error(str(e))
                 return
 
             print(f"[{name}] {player.name}: {state['log'][0] if state['log'] else ''}")
             _sync_player_objects(state)
-            record_change(game, name, player.player_id, payload, before)
-            undo_stacks.record(lobby_id, game["seq"], name, player.player_id, payload, before, state)
+            record_change(game, name, acting_id, payload, before)
+            undo_stacks.record(lobby_id, game["seq"], name, acting_id, payload, before, state)
             broadcast_update(socketio, game)
             if was_playing and state["status"] != "playing":
                 socketio.emit("game_over", {"status": state["status"],
@@ -104,6 +141,11 @@ def register_game_events(socketio):
             if len(lobby.members) > 4:
                 _error("Pandemic is for 2 to 4 players")
                 return
+            waiting_for = [pid for pid in lobby.members if pid != lobby.creator_id and pid not in lobby.ready]
+            if waiting_for:
+                names = {p.player_id: p.name for p in players.values()}
+                _error("Not everyone is ready: " + ", ".join(names.get(pid, "?") for pid in waiting_for))
+                return
 
         try:
             game = load_game(lobby_id)
@@ -127,8 +169,102 @@ def register_game_events(socketio):
             _error("Game not found")
             return
         join_room(lobby_id)
+        watchers[lobby_id][request.sid] = player.player_id
+        if player.player_id in open_seats[lobby_id]:     # they're back: their seat isn't free
+            open_seats[lobby_id].remove(player.player_id)
         emit("game_update", full_update(game))
         emit("chat_history", {"lobby_id": lobby_id, "messages": list(chat_history[lobby_id])})
+        emit_presence(socketio, lobby_id)
+
+    @socketio.on("leave_game")
+    def leave_game(data=None):
+        lobby_id = (data or {}).get("lobby_id")
+        if watchers[lobby_id].pop(request.sid, None) is not None:
+            leave_room(lobby_id)
+            emit_presence(socketio, lobby_id)
+
+    def _seat_change(data, opening):
+        lobby_id = (data or {}).get("lobby_id")
+        game = active_games.get(lobby_id)
+        player = players.get(request.sid)
+        seat = (data or {}).get("player_id")
+        if game is None or not player:
+            return _error("Game not found")
+        ids = [p["id"] for p in game["game_state"]["players"]]
+        if player.player_id not in ids or seat not in ids or seat == player.player_id:
+            return _error("You can't do that")
+        if opening:
+            if is_online(lobby_id, seat):
+                return _error("That player is here")
+            if seat not in open_seats[lobby_id]:
+                open_seats[lobby_id].append(seat)
+        elif seat in open_seats[lobby_id]:
+            open_seats[lobby_id].remove(seat)
+        emit_presence(socketio, lobby_id)
+
+    socketio.on("open_seat")(lambda data=None: _seat_change(data, True))
+    socketio.on("close_seat")(lambda data=None: _seat_change(data, False))
+
+    @socketio.on("take_seat")
+    def take_seat(data=None):
+        """Someone watching takes an offered seat: they play on from there."""
+        data = data or {}
+        lobby_id = data.get("lobby_id")
+        game = active_games.get(lobby_id)
+        player = players.get(request.sid)
+        seat = data.get("player_id")
+        if game is None or not player:
+            return _error("Game not found")
+        if seat not in open_seats[lobby_id] or is_online(lobby_id, seat):
+            return _error("That seat isn't free")
+        state = game["game_state"]
+        before = copy.deepcopy(state)
+        payload = {"seat": seat, "name": player.name}
+        try:
+            run_action(state, "take_seat", player.player_id, payload)
+        except IllegalMove as e:
+            return _error(str(e))
+        open_seats[lobby_id].remove(seat)
+        lobby = lobbies.get(lobby_id)
+        for members in (game.get("members"), lobby and lobby.members):
+            if members is not None and seat in members:
+                members[members.index(seat)] = player.player_id
+        try:
+            store.add_member(lobby_id, player.player_id)
+        except Exception as e:      # the game goes on; only their game list misses it
+            store.db.session.rollback()
+            print(f"[db] could not add {player.name} to game {lobby_id}: {e}")
+        _sync_player_objects(state)
+        record_change(game, "take_seat", player.player_id, payload, before)
+        undo_stacks.record(lobby_id, game["seq"], "take_seat", player.player_id, payload, before, state)
+        print(f"[take_seat] {state['log'][0]}")
+        broadcast_update(socketio, game)
+        emit_presence(socketio, lobby_id)
+
+    @socketio.on("rematch")
+    def rematch(data=None):
+        """A new room with the same settings; the game's room hears about it."""
+        lobby_id = (data or {}).get("lobby_id")
+        game = active_games.get(lobby_id)
+        player = players.get(request.sid)
+        if game is None or not player:
+            return _error("Game not found")
+        if game["game_state"]["status"] == "playing":
+            return _error("The game isn't over yet")
+        if player.player_id not in [p["id"] for p in game["game_state"]["players"]]:
+            return _error("Only the players can start a rematch")
+        room = rematches.get(lobby_id)
+        if room not in lobbies or room in active_games:      # none yet (or it has started)
+            room = str(uuid.uuid4())
+            lobbies[room] = Lobby(room, game["name"], player.player_id, player.name, [],
+                                  game["difficulty"], game["max_num_players"], game["multi_role"],
+                                  private=bool(game.get("private")))
+            rematches[lobby_id] = room
+            store_lobby(room)
+            emit_lobbies(socketio)
+            print(f"[rematch] {player.name}: {game['name']}")
+        emit("rematch_room", {"lobby_id": lobby_id, "room": room})
+        emit_presence(socketio, lobby_id)
 
     @socketio.on("undo")
     def on_undo(data=None):
@@ -141,14 +277,15 @@ def register_game_events(socketio):
             _error("Game not found")
             return
         try:
-            entry, restored = undo_stacks.pop(lobby_id, player.player_id, player.name)
+            acting_id, acting_name = _acting_for(game["game_state"], lobby_id, player, data)
+            entry, restored = undo_stacks.pop(lobby_id, acting_id, acting_name)
         except IllegalMove as e:
             _error(str(e))
             return
         before = game["game_state"]
         game["game_state"] = restored
         _sync_player_objects(restored)
-        record_change(game, "undo", player.player_id, {"undoes": entry["seq"]}, before)
+        record_change(game, "undo", acting_id, {"undoes": entry["seq"]}, before)
         print(f"[undo] {player.name}: {restored['log'][0]}")
         broadcast_update(socketio, game)
 
@@ -162,7 +299,8 @@ def register_game_events(socketio):
             _error("Game not found")
             return
         try:
-            cards = rules.forecast_peek(game["game_state"], player.player_id)
+            acting_id, _ = _acting_for(game["game_state"], data.get("lobby_id"), player, data)
+            cards = rules.forecast_peek(game["game_state"], acting_id)
         except IllegalMove as e:
             _error(str(e))
             return
@@ -170,7 +308,8 @@ def register_game_events(socketio):
 
     # ── Every game command (see lib/game_actions.HANDLERS) ───────────────────
     for event_name in HANDLERS:
-        game_event(event_name)
+        if event_name not in SEAT_EVENTS:
+            game_event(event_name)
 
 
 def _sync_player_objects(state):
