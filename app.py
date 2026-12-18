@@ -12,8 +12,11 @@ Settings (environment variables):
   COOKIE_SECURE     1 = send the login cookie over HTTPS only (set it when the
                     site is served over HTTPS)
   DATABASE_URL      see db.py
-  TRUST_PROXY       1 = behind a reverse proxy (deploy/): take the player's
+  TRUST_PROXY       N = behind N reverse proxies (Render: 1): take the player's
                     address from X-Forwarded-For
+  STATIC_DIR        the built frontend: served at /, this server moves to /api
+                    (lib/serve_front.py; set in the Dockerfile)
+  RENDER_EXTERNAL_URL  (set by Render) the default for FRONTEND_ORIGINS
   PORT, THREADS     the production server (gunicorn.conf.py)
   BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
   SMTP_PORT, MAIL_MODE
@@ -34,33 +37,43 @@ from flask_cors import CORS
 from flask_socketio import SocketIO
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from db import init_db, upgrade_database
+from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
 from lobby_events import register_lobby_events
 from routes import register_routes
 from lib.locking import serialize_handlers
+from lib.serve_front import FrontAndApi
 from lib.game_events import register_game_events
 
 
 def create_app():
     app = Flask(__name__)
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
-    if os.environ.get("TRUST_PROXY") == "1":
-        # Behind one reverse proxy (Caddy in deploy/): the player's real
-        # address comes from its X-Forwarded-For (the login and reset limits
-        # count per address), HTTPS from X-Forwarded-Proto.
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     init_db(app)   # back/instance/pandemic.db unless DATABASE_URL says otherwise
 
     # Cookies need credentials, and credentials need named origins (not "*").
-    frontend = [o.strip() for o in os.environ.get(
-        "FRONTEND_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000").split(",") if o.strip()]
+    # On Render the default is the service's own address (RENDER_EXTERNAL_URL).
+    default = os.environ.get("RENDER_EXTERNAL_URL") or "http://localhost:8000,http://127.0.0.1:8000"
+    frontend = [o.strip() for o in os.environ.get("FRONTEND_ORIGINS", default).split(",") if o.strip()]
+    os.environ.setdefault("FRONTEND_ORIGINS", ",".join(frontend))      # the emails' links (lib/account_mail.py)
     CORS(app, origins=frontend, supports_credentials=True)
 
     # Same origins for the live connection: another website must not be able
     # to open a socket with the player's cookie.
     socketio = SocketIO(app, cors_allowed_origins=frontend, async_mode="threading")
     serialize_handlers(socketio)     # one handler at a time: lib/locking.py
+
+    if os.environ.get("STATIC_DIR"):
+        # production: the built frontend at /, this server under /api
+        app.wsgi_app = FrontAndApi(app.wsgi_app, os.environ["STATIC_DIR"])
+    hops = int(os.environ.get("TRUST_PROXY") or 0)
+    if hops:
+        # Behind that many reverse proxies (Render: 1): the player's real
+        # address comes from X-Forwarded-For (the login and reset limits count
+        # per address), HTTPS from X-Forwarded-Proto. Outermost, so all see it.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=1, x_host=1)
+    if os.environ.get("RENDER") and database_url().startswith("sqlite"):
+        print("[db] WARNING: SQLite on Render: every restart wipes the games and accounts. Set DATABASE_URL.")
 
     register_routes(app)
     register_lobby_events(socketio)

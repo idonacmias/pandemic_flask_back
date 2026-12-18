@@ -1,0 +1,20 @@
+# Render Blueprint: New -> Blueprint -> this repository. One free web service
+# (the Dockerfile: the game's pages and this server). The settings marked
+# sync: false are asked for when it is created (DEPLOY.md).
+services:
+  - type: web
+    name: pandemic-game
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/lobbies
+    envVars:
+      - key: DATABASE_URL        # Neon's connection string (postgresql://...)
+        sync: false
+      - key: BREVO_API_KEY       # Brevo -> SMTP & API -> API Keys
+        sync: false
+      - key: MAIL_FROM           # the sender address confirmed in Brevo
+        sync: false
+      - key: TRUST_PROXY         # Render's proxy: the player's address from X-Forwarded-For
+        value: "1"
+      - key: COOKIE_SECURE
+        value: "1"

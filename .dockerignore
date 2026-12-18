@@ -1,0 +1,8 @@
+.venv
+.git
+.todo
+.env
+instance
+__pycache__
+**/__pycache__
+*.db
