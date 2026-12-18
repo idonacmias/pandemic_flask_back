@@ -12,3 +12,6 @@ wheels/
 # Database
 instance/
 *.db
+
+# Settings with secrets (the mail password): never committed. See .env.example
+.env

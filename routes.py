@@ -5,6 +5,7 @@ import time
 from flask import jsonify, request
 
 import db as store
+from lib import account_mail
 from games import get_game, public_game
 from lib.locking import locked
 from replay import replay_response
@@ -34,6 +35,7 @@ class FailureLimit:
 
 
 login_limit = FailureLimit()
+reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address and per account name
 
 
 def register_routes(app):
@@ -70,13 +72,21 @@ def register_routes(app):
 
     @app.route("/register", methods=["POST"])
     def http_register():
-        """{name, password}: a new account (a guest in this browser becomes it)."""
+        """{name, password, email?, lang?}: a new account (a guest in this
+        browser becomes it). With an email: a confirmation link goes there."""
         body = _body()
+        email = str(body.get("email") or "").strip()
         try:
-            return _logged_in(*store.create_account(str(body.get("name") or ""), str(body.get("password") or ""),
-                                                    request.cookies.get(store.SESSION_COOKIE)))
+            if email:                                   # check it before making the account
+                store.ask_to_confirm_email_check(email)
+            player, token = store.create_account(str(body.get("name") or ""), str(body.get("password") or ""),
+                                                 request.cookies.get(store.SESSION_COOKIE))
+            if email:
+                email, code = store.ask_to_confirm_email(player, email)
+                account_mail.send_confirm(player, email, code, body.get("lang"))
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
+        return _logged_in(player, token)
 
     @app.route("/account/password", methods=["POST"])
     def http_change_password():
@@ -98,7 +108,59 @@ def register_routes(app):
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
-        return jsonify({**player.to_dict(), "games": store.games_of_player(player.id)})
+        return jsonify({**player.to_dict(), "email": player.email, "games": store.games_of_player(player.id)})
+
+    # ── Email: confirm an address, reset a forgotten password ────────────────
+
+    @app.route("/account/email", methods=["POST"])
+    def http_set_email():
+        """{email, password, lang}: send a confirmation link to this address;
+        it becomes the account's when the link is opened."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        body = _body()
+        try:
+            email, code = store.ask_to_confirm_email(player, body.get("email"), str(body.get("password") or ""))
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+        account_mail.send_confirm(player, email, code, body.get("lang"))
+        return jsonify({"sent_to": email})
+
+    @app.route("/account/email/confirm", methods=["POST"])
+    def http_confirm_email():
+        """{code}: the link of the confirmation email (no login needed)."""
+        try:
+            player = store.confirm_email(str(_body().get("code") or ""))
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"name": player.name, "email": player.email})
+
+    @app.route("/password/forgot", methods=["POST"])
+    def http_forgot():
+        """{name, lang}: a name or email. If it is an account with a confirmed
+        email, a reset link goes there. The answer is the same either way (it
+        doesn't tell who has an account)."""
+        body = _body()
+        text = str(body.get("name") or "")
+        address, key = request.remote_addr, ("reset", store.name_key(text))
+        if not (reset_limit.blocked(address) or reset_limit.blocked(key)):
+            reset_limit.failed(address)                  # counts every request
+            reset_limit.failed(key)
+            player, code = store.ask_to_reset(text)
+            if player is not None:
+                account_mail.send_reset(player, code, body.get("lang"))
+        return jsonify({"ok": True})
+
+    @app.route("/password/reset", methods=["POST"])
+    def http_reset():
+        """{code, password}: the link of the reset email. Logs out every
+        device, then logs this browser in."""
+        body = _body()
+        try:
+            return _logged_in(*store.reset_password(str(body.get("code") or ""), str(body.get("password") or "")))
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
 
     @app.route("/logout", methods=["POST"])
     def http_logout():

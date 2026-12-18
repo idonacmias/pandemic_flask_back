@@ -12,9 +12,18 @@ Settings (environment variables):
   COOKIE_SECURE     1 = send the login cookie over HTTPS only (set it when the
                     site is served over HTTPS)
   DATABASE_URL      see db.py
+  SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST, SMTP_PORT
+                    sending email (password reset): see lib/mailer.py and .env.example
+  PUBLIC_URL        where the game's pages are, for the links in emails
+                    (default: the first address in FRONTEND_ORIGINS)
+  (any of these may be in back/.env instead: lib/settings.py)
 """
 import os
 import secrets
+
+from lib.settings import load_env
+
+load_env()             # back/.env, before anything reads the settings
 
 from flask import Flask
 from flask_cors import CORS

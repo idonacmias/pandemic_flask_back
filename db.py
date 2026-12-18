@@ -10,12 +10,14 @@ Check the recorded games against the current rules with:
     python -m tools.verify_games
 """
 import copy
+import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import flask_migrate
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -79,6 +81,8 @@ class PlayerModel(db.Model):
     name = db.Column(db.String(80), nullable=False)
     name_key = db.Column(db.String(80), unique=True, index=True)    # accounts only: the name, lower-cased
     password_hash = db.Column(db.String(255))                       # None: a guest
+    email = db.Column(db.String(254))                               # confirmed address, for password resets
+    email_key = db.Column(db.String(254), unique=True, index=True)  # the same, lower-cased
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
     last_seen = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -241,6 +245,18 @@ def _new_session(player):
     return token
 
 
+class EmailTokenModel(db.Model):
+    """A link sent by email (confirm an address, reset a password): only the
+    hash of its code is kept, it works once and until expires_at."""
+    __tablename__ = "email_tokens"
+
+    token_hash = db.Column(db.String(64), primary_key=True)
+    player_id = db.Column(db.String(36), db.ForeignKey("players.id"), index=True, nullable=False)
+    purpose = db.Column(db.String(16), nullable=False)          # confirm | reset
+    email = db.Column(db.String(254))                           # confirm: the address being confirmed
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+
+
 class AccountError(ValueError):
     """A login or sign-up that can't be done; the message is for the player."""
 
@@ -330,6 +346,112 @@ def change_password(player, old, new):
         raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
     player.password_hash = generate_password_hash(new)
     db.session.commit()
+
+
+# ── Email: confirming an address, resetting a password ──────────────────────
+
+EMAIL_MAX = 254
+CONFIRM_HOURS = 48
+RESET_MINUTES = 60
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _hash(code):
+    return hashlib.sha256(code.encode()).hexdigest()
+
+
+def _new_link_code(player, purpose, minutes, email=None):
+    """A new code (the older ones of the same purpose stop working)."""
+    EmailTokenModel.query.filter_by(player_id=player.id, purpose=purpose).delete()
+    code = secrets.token_urlsafe(32)
+    db.session.add(EmailTokenModel(token_hash=_hash(code), player_id=player.id, purpose=purpose, email=email,
+                                   expires_at=_now() + timedelta(minutes=minutes)))
+    return code
+
+
+def _use_link_code(code, purpose):
+    """The token row of a code (deleted: it works once), or AccountError."""
+    row = db.session.get(EmailTokenModel, _hash(code or ""))
+    if row is None or row.purpose != purpose:
+        raise AccountError("This link doesn't work (any more)")
+    db.session.delete(row)
+    expires = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+    if expires < _now():
+        db.session.commit()
+        raise AccountError("This link has expired: ask for a new one")
+    return row
+
+
+def _email_owner(email):
+    return PlayerModel.query.filter_by(email_key=email.strip().casefold()).first()
+
+
+def ask_to_confirm_email_check(email):
+    """Would this address do for a new account? AccountError if not."""
+    email = (email or "").strip()
+    if len(email) > EMAIL_MAX or not _EMAIL.match(email):
+        raise AccountError("That doesn't look like an email address")
+    if _email_owner(email) is not None:
+        raise AccountError("That email belongs to another account")
+
+
+def ask_to_confirm_email(player, email, password=None):
+    """An account gives an email address: returns the code of the link that
+    confirms it (it is the account's once confirmed). With a password: it must
+    be right (an address decides who can reset the password)."""
+    if not player.is_account:
+        raise AccountError("Guests have no password: create an account")
+    if password is not None and not check_password_hash(player.password_hash, password):
+        raise AccountError("Wrong password")
+    email = (email or "").strip()
+    if len(email) > EMAIL_MAX or not _EMAIL.match(email):
+        raise AccountError("That doesn't look like an email address")
+    owner = _email_owner(email)
+    if owner is not None and owner.id != player.id:
+        raise AccountError("That email belongs to another account")
+    code = _new_link_code(player, "confirm", CONFIRM_HOURS * 60, email=email)
+    db.session.commit()
+    return email, code
+
+
+def confirm_email(code):
+    """The link in the confirmation email: the address becomes the account's."""
+    row = _use_link_code(code, "confirm")
+    owner = _email_owner(row.email)
+    if owner is not None and owner.id != row.player_id:
+        db.session.commit()
+        raise AccountError("That email belongs to another account")
+    player = db.session.get(PlayerModel, row.player_id)
+    player.email, player.email_key = row.email, row.email.casefold()
+    db.session.commit()
+    return player
+
+
+def ask_to_reset(name_or_email):
+    """Forgot the password: (player, code) for the account with this name or
+    confirmed email, or (None, None). The caller emails the link."""
+    text = (name_or_email or "").strip()
+    player = _email_owner(text) if "@" in text else account_by_name(text)
+    if player is None or not player.is_account or not player.email:
+        return None, None
+    code = _new_link_code(player, "reset", RESET_MINUTES)
+    db.session.commit()
+    return player, code
+
+
+def reset_password(code, password):
+    """The link in the reset email: a new password. Every device is logged
+    out (someone else may have been in); this browser is logged in.
+    Returns (player, session token)."""
+    if not PASSWORD_MIN <= len(password or "") <= PASSWORD_MAX:
+        raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
+    row = _use_link_code(code, "reset")
+    player = db.session.get(PlayerModel, row.player_id)
+    player.password_hash = generate_password_hash(password)
+    SessionModel.query.filter_by(player_id=player.id).delete()
+    token = _new_session(player)
+    db.session.commit()
+    return player, token
 
 
 def logout_player(token):

@@ -139,3 +139,23 @@ chat messages up to 500 characters, at most 5 per 10 seconds, members only.
 After a restart the unfinished games, the lobbies still waiting for players
 (table `waiting_lobbies`) and the undo history (rebuilt from the event log)
 all come back.
+
+## Email (password reset)
+
+Accounts may give an email address (confirmed by a link sent to it). With
+one, "Forgot your password?" on the login page sends a reset link: it works
+once, for an hour, and logging in with the new password logs out every other
+device. Only hashes of the links' codes are stored.
+
+The mail goes out through an SMTP account, set in `back/.env` (never
+committed; copy `.env.example`):
+
+1. Make a Gmail account for the game and turn on 2-Step Verification.
+2. Google account → Security → 2-Step Verification → **App passwords**: make one.
+3. In `back/.env`: `SMTP_USER=` the Gmail address, `SMTP_PASSWORD=` the App Password.
+4. Restart the server. Its log says `[mail] sent ...` for each email.
+
+Without those settings the server is in test mode: the emails are printed in
+its log instead (the tests and `npm run e2e` always run in test mode). The
+links point to `PUBLIC_URL` (default: the first of `FRONTEND_ORIGINS`).
+Another mail service works the same way: `SMTP_HOST` and `SMTP_PORT`.

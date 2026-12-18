@@ -7,6 +7,7 @@ import unittest
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/rooms.db"
+os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
 from app import app, socketio            # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import server_state                       # noqa: E402

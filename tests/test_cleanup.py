@@ -8,6 +8,7 @@ from datetime import timedelta
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/cleanup.db"
+os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
 from app import app                       # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import games                              # noqa: E402
