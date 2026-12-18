@@ -1,8 +1,8 @@
 {
     "San Francisco": { "x": 0.0, "y": 12.0, "color": "Blue", "population": 5864000, "routes": ["Chicago", "Los Angeles", "Manila", "Tokyo"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
     "Chicago": { "x": 10.0, "y": 10.67, "color": "Blue", "population": 9121000, "routes": ["San Francisco", "Los Angeles", "Mexico City", "Atlanta", "Montreal"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
-    "Montreal": { "x": 16.24, "y": 12.0, "color": "Blue", "population": 3429000, "routes": ["Chicago", "Washington", "New York"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
-    "Atlanta": { "x": 13.18, "y": 25.33, "color": "Blue", "population": 4715000, "routes": ["Chicago", "Washington", "Miami"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
+    "Montreal": { "x": 16.6, "y": 11.0, "color": "Blue", "population": 3429000, "routes": ["Chicago", "Washington", "New York"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
+    "Atlanta": { "x": 12.8, "y": 28.0, "color": "Blue", "population": 4715000, "routes": ["Chicago", "Washington", "Miami"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
     "New York": { "x": 23.53, "y": 9.33, "color": "Blue", "population": 20464000, "routes": ["Montreal", "Washington", "Madrid", "London"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
     "Washington": { "x": 22.35, "y": 22.67, "color": "Blue", "population": 4679000, "routes": ["Montreal", "Atlanta", "New York", "Miami"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
     "London": { "x": 32.35, "y": 6.67, "color": "Blue", "population": 8586000, "routes": ["Madrid", "Paris", "Essen", "New York"], "disease": {"Red": 0, "Blue": 0, "Yellow": 0, "Black": 0} },
