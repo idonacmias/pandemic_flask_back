@@ -45,6 +45,7 @@ def replay_response(record, share_token=None, shared=False):
         if ev.seq in undone:
             continue
         view = _replay_view(state, reveal)
+        names.update({p["id"]: p["name"] for p in state["players"]})      # (someone may have taken a seat)
         steps.append({"seq": ev.seq, "event": ev.event, "player": names.get(ev.player_id, ""),
                       "data": ev.data or {}, "changes": make_diff(previous, view)})
         previous = view

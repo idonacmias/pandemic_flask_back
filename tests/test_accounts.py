@@ -88,3 +88,42 @@ class AccountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoginLifetimeTests(unittest.TestCase):
+    def setUp(self):
+        routes.login_limit.failures.clear()
+
+    def test_a_session_ends_with_its_cookie(self):
+        from datetime import timedelta
+        import db as store
+        b = app.test_client()
+        b.post("/register", json={"name": "Olga", "password": "olga-pass-1"})
+        self.assertEqual(b.get("/me").status_code, 200)
+        with app.app_context():
+            for session in store.SessionModel.query.all():
+                session.created_at -= timedelta(seconds=store.SESSION_MAX_AGE + 60)
+            store.db.session.commit()
+        self.assertEqual(b.get("/me").status_code, 401)            # an old cookie logs nobody in
+        with app.app_context():
+            self.assertGreaterEqual(store.cleanup_logins(), 1)       # and the daily cleanup deletes it
+            self.assertEqual(store.SessionModel.query.count(), 0)
+
+    def test_two_sign_ups_with_one_name_at_the_same_moment(self):
+        """The second one's check ran before the first was saved: a clear answer, no crash."""
+        from unittest import mock
+        import db as store
+        self.assertEqual(app.test_client().post("/register", json={"name": "Twin", "password": "twin-pass-1"})
+                         .status_code, 200)
+        with mock.patch.object(store, "account_by_name", return_value=None):
+            r = app.test_client().post("/register", json={"name": "twin", "password": "twin-pass-2"})
+        self.assertEqual((r.status_code, r.get_json()["error"]), (400, "That name is taken"))
+
+    def test_the_limit_forgets_old_failures(self):
+        limit = routes.FailureLimit(tries=2, window=0.05)
+        limit.failed("k"); limit.failed("k")
+        self.assertTrue(limit.blocked("k"))
+        import time
+        time.sleep(0.06)
+        self.assertFalse(limit.blocked("k"))
+        self.assertEqual(limit.failures, {})                      # nothing kept for good

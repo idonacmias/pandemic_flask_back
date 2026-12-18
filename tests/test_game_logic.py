@@ -178,6 +178,16 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(self.s["cures"]["Blue"], g.ERADICATED)  # no blue cubes anywhere
         self.assertEqual(len(self.s["players"][0]["hand"]), 0)
 
+    def test_the_fourth_cure_wins_even_on_the_last_action_with_no_cards_left(self):
+        blue = ["Chicago", "Montreal", "New York", "Washington", "London"]
+        setup_turn(self.s, hand=blue)
+        for color in ("Red", "Yellow", "Black"):
+            self.s["cures"][color] = g.CURED
+        self.s["actions_left"] = 1
+        self.s["player_cards"] = []                 # drawing now would lose the game
+        g.discover_cure(self.s, "p0", "Blue")
+        self.assertEqual(self.s["status"], "won")
+
     def test_scientist_needs_four(self):
         setup_turn(self.s, role=g.SCIENTIST, hand=["Chicago", "Montreal", "New York", "Washington"])
         self.s["cities"]["Paris"]["disease"]["Blue"] = 1

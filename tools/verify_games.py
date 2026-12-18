@@ -31,14 +31,30 @@ from lib.game_actions import run_action                          # noqa: E402
 from lib.game_logic import new_game_state, IllegalMove           # noqa: E402
 
 
+MAP_FIELDS = ("x", "y", "color", "population", "routes")
+
+
+def _map_of(snapshot):
+    """The map the game was dealt on, from its setup snapshot (in the file's
+    order and form), so a later change to files/*.json (a city renamed or
+    moved) doesn't count as a difference: the deal itself is what is checked."""
+    stored = (snapshot or {}).get("cities")
+    if not stored or not all(all(k in c for k in MAP_FIELDS) for c in stored.values()):
+        return None
+    return {name: {**{k: c[k] for k in MAP_FIELDS}, "disease": {color: 0 for color in c["disease"]}}
+            for name, c in stored.items()}
+
+
 def check_setup(first_event):
     """Redo the setup from the stored inputs and compare with the stored state."""
     inputs = first_event.get("data") or {}
     if first_event["event"] != "start_game" or "seed" not in inputs:
         return []        # imported / recovered games have no setup to redo
-    path = os.path.join(BACK_DIR, "files", f"{inputs.get('cities_file', 'new_cities')}.json")
-    with open(path, encoding="utf-8") as f:
-        cities = json.load(f)
+    cities = _map_of(first_event["snapshot"])
+    if cities is None:                       # (no map in the snapshot: today's file)
+        path = os.path.join(BACK_DIR, "files", f"{inputs.get('cities_file', 'new_cities')}.json")
+        with open(path, encoding="utf-8") as f:
+            cities = json.load(f)
     try:
         state = new_game_state(cities, [dict(p) for p in inputs["players"]],
                                inputs["epidemics"], seed=inputs["seed"])

@@ -728,9 +728,11 @@ def discover_cure(state, player_id, color=None, card_names=None):
     _log(state, f"{player['name']} discovers the cure for {color}!")
     _check_eradication(state, color)
     _medic_passive(state)
-    _spend_action(state)
     if all(state["cures"][c] != NOT_CURED for c in COLORS):
-        _win(state)
+        state["actions_left"] -= 1
+        _win(state)          # at once: not after this turn's cards are drawn (they could lose it)
+        return
+    _spend_action(state)
 
 
 def take_event(state, player_id, card_name):

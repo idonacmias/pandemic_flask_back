@@ -7,41 +7,62 @@ Each handler takes (state, player_id, data) where data is the event payload.
 from . import game_logic as rules
 
 
+def _text(data, key):
+    """A text field of the payload, or None (a client may send anything:
+    a list where a city name belongs is refused like an unknown city)."""
+    value = data.get(key)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise rules.IllegalMove(f"{key}: expected text")
+    return value
+
+
+def _texts(data, key):
+    """A list of text fields, or None."""
+    value = data.get(key)
+    if not value:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise rules.IllegalMove(f"{key}: expected a list of names")
+    return value
+
+
 def _move_player(state, player_id, data):
-    rules.move_player(state, player_id, data.get("city"),
-                      move_type=data.get("move_type") or None,
-                      pawn_id=data.get("pawn_id") or None,
-                      card_name=data.get("card") or None)
+    rules.move_player(state, player_id, _text(data, "city"),
+                      move_type=_text(data, "move_type"),
+                      pawn_id=_text(data, "pawn_id"),
+                      card_name=_text(data, "card"))
 
 
 def _play_event(state, player_id, data):
-    rules.play_event(state, player_id, data.get("card"),
-                     target_city=data.get("city") or None,
-                     pawn_id=data.get("pawn_id") or None,
-                     infection_card=data.get("infection_card") or None,
-                     order=data.get("order") or None,
-                     remove_city=data.get("remove_city") or None)
+    rules.play_event(state, player_id, _text(data, "card"),
+                     target_city=_text(data, "city"),
+                     pawn_id=_text(data, "pawn_id"),
+                     infection_card=_text(data, "infection_card"),
+                     order=_texts(data, "order"),
+                     remove_city=_text(data, "remove_city"))
 
 
 HANDLERS = {
     # the 8 actions (current player, 4 per turn) + the Dispatcher's answer
     "move_player": _move_player,
-    "build_research_station": lambda s, p, d: rules.build_research_station(s, p, d.get("remove_city") or None),
-    "treat_disease": lambda s, p, d: rules.treat_disease(s, p, d.get("color") or None),
-    "share_knowledge": lambda s, p, d: rules.share_knowledge(s, p, d.get("player_id"), d.get("card") or None,
-                                                             d.get("direction", "give")),
-    "discover_cure": lambda s, p, d: rules.discover_cure(s, p, d.get("color") or None, d.get("cards") or None),
+    "build_research_station": lambda s, p, d: rules.build_research_station(s, p, _text(d, "remove_city")),
+    "treat_disease": lambda s, p, d: rules.treat_disease(s, p, _text(d, "color")),
+    "share_knowledge": lambda s, p, d: rules.share_knowledge(s, p, _text(d, "player_id"), _text(d, "card"),
+                                                             _text(d, "direction") or "give"),
+    "discover_cure": lambda s, p, d: rules.discover_cure(s, p, _text(d, "color"), _texts(d, "cards")),
     "answer_request": lambda s, p, d: rules.answer_request(s, p, bool(d.get("accept"))),
-    "take_event": lambda s, p, d: rules.take_event(s, p, d.get("card")),
+    "take_event": lambda s, p, d: rules.take_event(s, p, _text(d, "card")),
     "pass_turn": lambda s, p, d: rules.pass_turn(s, p),
     # end of turn, hand limit, events
     "continue_drawing": lambda s, p, d: rules.continue_drawing(s, p),
     "infect_cities": lambda s, p, d: rules.infect_cities(s, p),
-    "discard_card": lambda s, p, d: rules.discard_card(s, p, d.get("card")),
+    "discard_card": lambda s, p, d: rules.discard_card(s, p, _text(d, "card")),
     "play_event": _play_event,
     # not an action: someone new takes the seat of a player who left
     # (sent by the newcomer, so not registered like the others: see game_events)
-    "take_seat": lambda s, p, d: rules.take_seat(s, p, d.get("seat"), d.get("name") or "?"),
+    "take_seat": lambda s, p, d: rules.take_seat(s, p, _text(d, "seat"), _text(d, "name") or "?"),
 }
 
 SEAT_EVENTS = {"take_seat"}

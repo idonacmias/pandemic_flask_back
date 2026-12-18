@@ -37,7 +37,7 @@ def public_url():
 
 
 def _texts(lang):
-    return TEXTS.get(lang if lang in TEXTS else "en")
+    return TEXTS[lang if isinstance(lang, str) and lang in TEXTS else "en"]
 
 
 def send_confirm(player, email, code, lang="en"):

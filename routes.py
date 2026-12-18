@@ -24,14 +24,18 @@ class FailureLimit:
     def _recent(self, key):
         now = time.monotonic()
         recent = [t for t in self.failures.get(key, []) if now - t < self.window]
-        self.failures[key] = recent
+        if recent:
+            self.failures[key] = recent
+        else:
+            self.failures.pop(key, None)      # (only keys with recent failures are kept)
         return recent
+
+    def failed(self, key):
+        self.failures[key] = self._recent(key) + [time.monotonic()]
 
     def blocked(self, key):
         return len(self._recent(key)) >= self.tries
 
-    def failed(self, key):
-        self._recent(key).append(time.monotonic())
 
 
 login_limit = FailureLimit()

@@ -66,6 +66,20 @@ def _new_lines(prev, cur):
     return [line for line in reversed(log[:at]) if not line.startswith(UNDO_MARK)]
 
 
+def _new_epidemics(prev, cur, lines):
+    """The cities of the epidemics drawn between two states, oldest first.
+    How many: the game's own counter (epidemics_drawn); which: the newest
+    "EPIDEMIC in" lines of the log. (Finding the new lines by the previous
+    newest one can miss some when a move repeats an identical log line.)"""
+    if "epidemics_drawn" in cur and "epidemics_drawn" in prev:
+        count = cur["epidemics_drawn"] - prev["epidemics_drawn"]
+        found = [line for line in cur["log"] if line.startswith("EPIDEMIC in ")][:max(count, 0)]
+        found.reverse()
+    else:                                    # (games recorded before the counter)
+        found = [line for line in lines if line.startswith("EPIDEMIC in ")]
+    return [line[len("EPIDEMIC in "):].split("!")[0] for line in found]
+
+
 def _when(ev):
     t = getattr(ev, "created_at", None)
     return t.replace(tzinfo=None) if t is not None else None
@@ -103,9 +117,8 @@ def compute_stats(lobby, history):
         new_outbreaks = state["outbreaks"] - prev["outbreaks"]
         if new_outbreaks > 0:
             outbreaks_by_turn[turn] = outbreaks_by_turn.get(turn, 0) + new_outbreaks
-        for line in lines:
-            if line.startswith("EPIDEMIC in "):
-                epidemics.append({"turn": turn, "city": line[len("EPIDEMIC in "):].split("!")[0]})
+        for city in _new_epidemics(prev, state, lines):
+            epidemics.append({"turn": turn, "city": city})
         for color in COLORS:
             before, after = prev["cures"].get(color), state["cures"].get(color)
             if before == "none" and after in ("cured", "eradicated"):

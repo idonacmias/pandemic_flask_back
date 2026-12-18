@@ -113,6 +113,13 @@ class EmailTests(unittest.TestCase):
         self.assertEqual(guest.post("/account/email", json={"email": "v@example.com", "password": ""}).status_code, 400)
         self.assertEqual(a.get("/me").get_json()["email"], "adi@example.com")
 
+    def test_reset_by_a_name_with_an_at_sign(self):
+        self.account("dj@home", "dj@example.com")
+        app.test_client().post("/account/email/confirm", json={"code": code_in(mailer.outbox[-1], "confirm-email")})
+        mailer.outbox.clear()
+        app.test_client().post("/password/forgot", json={"name": "dj@home"})
+        self.assertEqual([m["to"] for m in mailer.outbox], ["dj@example.com"])
+
     def test_brevo_request(self):
         """Brevo's API gets the email as JSON with the key in a header; its errors come back readable."""
         import io

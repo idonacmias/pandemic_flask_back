@@ -3,6 +3,7 @@ watching a game, playing for an absent player, taking over a seat, rematch.
 Run from back/:  python -m unittest discover tests"""
 import os
 import tempfile
+import time
 import unittest
 from tests.database import test_database, POSTGRES   # noqa: E402
 
@@ -12,6 +13,7 @@ os.environ["MAIL_MODE"] = "test"           # never real email from the tests (li
 from app import app, socketio            # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import server_state                       # noqa: E402
+import lobby_events                       # noqa: E402
 from tools.verify_games import verify_record  # noqa: E402
 os.environ.pop("DATABASE_URL", None)
 
@@ -99,6 +101,68 @@ class RoomTests(unittest.TestCase):
         self.assertNotIn(bob.id, server_state.lobbies[room].members)
 
 
+class LeavingTests(unittest.TestCase):
+    """A closed connection leaves its waiting rooms only if it doesn't come
+    back within lobby_events.LEAVE_GRACE (shortened here)."""
+
+    def setUp(self):
+        self._grace = lobby_events.LEAVE_GRACE
+        lobby_events.LEAVE_GRACE = 0.2
+
+    def tearDown(self):
+        lobby_events.LEAVE_GRACE = self._grace
+
+    def reconnect(self, client):
+        client.io.disconnect()
+        client.io = socketio.test_client(app, flask_test_client=client.http)
+
+    def room(self, room):
+        return server_state.lobbies.get(room)
+
+    def test_a_refresh_keeps_the_place_and_the_host(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        self.reconnect(ann)                                 # the host refreshes the page
+        ann.emit("join_lobby", lobby_id=room)
+        self.reconnect(bob)
+        bob.emit("join_lobby", lobby_id=room)
+        time.sleep(0.5)                                     # past the grace period
+        self.assertEqual(self.room(room).creator_id, ann.id)
+        self.assertEqual(self.room(room).members, [ann.id, bob.id])
+
+    def test_gone_for_good_leaves_and_an_empty_room_goes(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        ann.io.disconnect()
+        self.assertEqual(self.room(room).creator_id, ann.id)        # not yet
+        time.sleep(0.5)
+        self.assertEqual((self.room(room).creator_id, self.room(room).members), (bob.id, [bob.id]))
+        bob.io.disconnect()
+        time.sleep(0.5)
+        self.assertIsNone(self.room(room))
+        with app.app_context():
+            self.assertIsNone(store.db.session.get(store.WaitingLobbyModel, room))
+
+    def test_a_room_its_creator_never_entered_goes_with_them(self):
+        ann = Client("Ann")
+        ann.emit("create_lobby", name="Never entered", difficulty=4, max_player=2)
+        room = ann.received("lobby_created")[0]["id"]
+        ann.io.disconnect()
+        time.sleep(0.5)
+        self.assertIsNone(self.room(room))
+
+    def test_junk_payloads_are_ignored(self):
+        ann = Client("Ann")
+        for event in ("create_lobby", "join_lobby", "leave_lobby", "choose_role", "set_ready", "kick_player",
+                      "send_message", "join_game", "move_player", "undo", "rematch", "take_seat", "open_seat"):
+            for junk in (None, "text", 5, []):
+                ann.io.emit(event, junk)                    # would raise inside the handler before
+        self.assertTrue(ann.io.is_connected())
+
+
 class TableTests(unittest.TestCase):
     def setUp(self):
         self.ann, self.bob, self.dan = Client("Ann"), Client("Bob"), Client("Dan")
@@ -175,6 +239,27 @@ class TableTests(unittest.TestCase):
         lobby = server_state.lobbies[new]
         self.assertEqual((lobby.name, lobby.difficulty, lobby.creator_id), ("Table", 4, ann.id))
         self.assertFalse(lobby.tutorial)
+
+    def test_a_bad_command_leaves_the_game_as_it_was(self):
+        import copy
+        from unittest import mock
+        from lib import game_actions
+        room = self.room
+        player = next(c for c in (self.ann, self.bob) if c.id == current(room)["id"])
+        before = copy.deepcopy(state(room))
+        player.emit("move_player", lobby_id=room, city=["not", "a", "city"])
+        self.assertIn("expected text", player.received("game_error")[0]["msg"])
+
+        def half_done(s, p, d):                 # a rules bug halfway through a move
+            s["outbreaks"] = 7
+            raise KeyError("oops")
+        with mock.patch.dict(game_actions.HANDLERS, {"treat_disease": half_done}):
+            player.emit("treat_disease", lobby_id=room)
+        self.assertIn("Something went wrong", player.received("game_error")[0]["msg"])
+        self.assertEqual(state(room), before)                       # nothing changed
+        with app.app_context():
+            record = store.db.session.get(store.GameRecordModel, room)
+            self.assertEqual(record.last_seq, 0)                    # and nothing recorded
 
     def test_tutorial_rooms(self):
         """The tutorial option reaches the lobby list, the room, the game and a rematch."""

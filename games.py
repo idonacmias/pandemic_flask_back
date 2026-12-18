@@ -9,7 +9,8 @@ import db as store
 from classes import Lobby
 from lib.event_store import make_diff
 from lib.game_logic import new_game_state, public_view, move_options
-from server_state import players, lobbies, active_games, undo_stacks, store_lobby, chat_history
+from server_state import (players, lobbies, active_games, undo_stacks, store_lobby, chat_history,
+                          watchers, open_seats, rematches)
 
 BACK_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -72,10 +73,12 @@ def cleanup_old_games():
     among them that are loaded. Call under STATE_LOCK, in an app context."""
     gone = store.cleanup_old_games()
     for lobby_id in gone:
-        active_games.pop(lobby_id, None)
-        lobbies.pop(lobby_id, None)
-        chat_history.pop(lobby_id, None)
+        for table in (active_games, lobbies, chat_history, _sent, watchers, open_seats, rematches):
+            table.pop(lobby_id, None)
         undo_stacks.forget(lobby_id)
+    logins = store.cleanup_logins()
+    if logins:
+        print(f"[db] deleted {logins} expired login(s) and email link(s)")
     if gone:
         print(f"[db] deleted {len(gone)} old game(s); their statistics stay")
     return gone

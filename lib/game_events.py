@@ -41,8 +41,9 @@ Who is there (sent to the room as "presence", see server_state.presence_payload)
   rematch                   a player of a finished game opens a new room with
                             the same settings; the others get its id
 """
-import uuid
 import copy
+import traceback
+import uuid
 
 from flask import request
 from flask_socketio import emit, join_room, leave_room
@@ -88,7 +89,7 @@ def register_game_events(socketio):
         the caller only and changes nothing."""
         @socketio.on(name)
         def handler(data=None):
-            data = data or {}
+            data = data if isinstance(data, dict) else {}
             player = players.get(request.sid)
             lobby_id = data.get("lobby_id")
             game = active_games.get(lobby_id)
@@ -112,6 +113,12 @@ def register_game_events(socketio):
             except IllegalMove as e:
                 _error(str(e))
                 return
+            except Exception:        # a bug: the game goes back to how it was, nothing is recorded
+                game["game_state"] = before
+                _sync_player_objects(before)
+                traceback.print_exc()
+                _error("Something went wrong: that move was not made")
+                return
 
             print(f"[{name}] {player.name}: {state['log'][0] if state['log'] else ''}")
             _sync_player_objects(state)
@@ -127,7 +134,7 @@ def register_game_events(socketio):
 
     @socketio.on("start_game")
     def start_game(data=None):
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         lobby_id = data.get("lobby_id")
         player = players.get(request.sid)
         if lobby_id not in lobbies or not player:
@@ -161,7 +168,7 @@ def register_game_events(socketio):
 
     @socketio.on("join_game")
     def join_game(data=None):
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -178,16 +185,16 @@ def register_game_events(socketio):
 
     @socketio.on("leave_game")
     def leave_game(data=None):
-        lobby_id = (data or {}).get("lobby_id")
+        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
         if watchers[lobby_id].pop(request.sid, None) is not None:
             leave_room(lobby_id)
             emit_presence(socketio, lobby_id)
 
     def _seat_change(data, opening):
-        lobby_id = (data or {}).get("lobby_id")
+        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
-        seat = (data or {}).get("player_id")
+        seat = (data if isinstance(data, dict) else {}).get("player_id")
         if game is None or not player:
             return _error("Game not found")
         ids = [p["id"] for p in game["game_state"]["players"]]
@@ -208,7 +215,7 @@ def register_game_events(socketio):
     @socketio.on("take_seat")
     def take_seat(data=None):
         """Someone watching takes an offered seat: they play on from there."""
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -224,6 +231,10 @@ def register_game_events(socketio):
             run_action(state, "take_seat", player.player_id, payload)
         except IllegalMove as e:
             return _error(str(e))
+        except Exception:            # a bug: as in game_event
+            game["game_state"] = before
+            traceback.print_exc()
+            return _error("Something went wrong: the seat was not taken")
         open_seats[lobby_id].remove(seat)
         lobby = lobbies.get(lobby_id)
         for members in (game.get("members"), lobby and lobby.members):
@@ -244,7 +255,7 @@ def register_game_events(socketio):
     @socketio.on("rematch")
     def rematch(data=None):
         """A new room with the same settings; the game's room hears about it."""
-        lobby_id = (data or {}).get("lobby_id")
+        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
         if game is None or not player:
@@ -269,7 +280,7 @@ def register_game_events(socketio):
     @socketio.on("undo")
     def on_undo(data=None):
         """Take back the last action (see lib/undo.py for what may be undone)."""
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -292,7 +303,7 @@ def register_game_events(socketio):
     @socketio.on("forecast_peek")
     def on_forecast_peek(data=None):
         """Only to the asking player, holding Forecast: the top 6 infection cards."""
-        data = data or {}
+        data = data if isinstance(data, dict) else {}
         game = active_games.get(data.get("lobby_id"))
         player = players.get(request.sid)
         if game is None or not player:

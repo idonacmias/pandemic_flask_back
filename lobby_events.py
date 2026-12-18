@@ -5,11 +5,12 @@ import time
 import uuid
 from collections import defaultdict, deque
 
-from flask import request
+from flask import current_app, request
 from flask_socketio import emit, join_room, leave_room
 
 from classes import Player, Lobby
 from lib.game_logic import ROLES
+from lib.locking import STATE_LOCK
 from server_state import (players, lobbies, active_games, chat_history, cookie_player, store_lobby,
                           emit_lobbies, room_payload, sids_of, watchers, emit_presence)
 
@@ -20,6 +21,14 @@ PLAYER_COUNTS = (2, 3, 4)
 CHAT_MAX = 500                            # characters per message
 CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
 _chat_times = defaultdict(deque)          # player id -> times of their last messages
+
+
+LEAVE_GRACE = 15                          # seconds: a closed connection back by then keeps its place
+
+
+def _data(data):
+    """A handler's payload as a dict (a client may send nothing, or junk)."""
+    return data if isinstance(data, dict) else {}
 
 
 def _as_int(value):
@@ -70,13 +79,13 @@ def register_lobby_events(socketio):
             emit("error", {"msg": "Not logged in: POST /login first"})
 
     @socketio.on("create_lobby")
-    def on_create_lobby(data):
+    def on_create_lobby(data=None):
+        data = _data(data)
         admin_player = players.get(request.sid)
         if not admin_player:
             emit("error", {"msg": "Not logged in"})
             return
 
-        data = data or {}
         lobby_name = str(data.get("name") or "").strip()
         lobby_diff = _as_int(data.get("difficulty"))
         lobby_max_player = _as_int(data.get("max_player"))
@@ -117,7 +126,8 @@ def register_lobby_events(socketio):
         print(f"[create_lobby] {lobby_name} by {admin_player.name}")
 
     @socketio.on("join_lobby")
-    def on_join_lobby(data):
+    def on_join_lobby(data=None):
+        data = _data(data)
         player = players.get(request.sid)
         lobby_id = data.get("lobby_id")
         if not player or lobby_id not in lobbies:
@@ -145,7 +155,8 @@ def register_lobby_events(socketio):
         print(f"[join_lobby] {player.name} joined {lobby.name}")
 
     @socketio.on("leave_lobby")
-    def on_leave_lobby(data):
+    def on_leave_lobby(data=None):
+        data = _data(data)
         player = players.get(request.sid)
         lobby_id = data.get("lobby_id")
         if not player or lobby_id not in lobbies:
@@ -169,7 +180,8 @@ def register_lobby_events(socketio):
         print(f"[leave_lobby] {player.name} left {lobby.name}")
 
     @socketio.on("choose_role")
-    def on_choose_role(data):
+    def on_choose_role(data=None):
+        data = _data(data)
         """{lobby_id, role}: pick a role before the game starts ("" = random).
         Without the lobby's multi_role option two players can't share a role."""
         player = players.get(request.sid)
@@ -200,10 +212,11 @@ def register_lobby_events(socketio):
         socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
 
     @socketio.on("set_ready")
-    def on_set_ready(data):
+    def on_set_ready(data=None):
         """{lobby_id, ready}: a member (not the creator) is ready to start."""
         player = players.get(request.sid)
-        lobby = lobbies.get((data or {}).get("lobby_id"))
+        data = _data(data)
+        lobby = lobbies.get(data.get("lobby_id"))
         if not player or lobby is None or lobby.lobby_id in active_games:
             return
         if player.player_id not in lobby.members or player.player_id == lobby.creator_id:
@@ -216,12 +229,13 @@ def register_lobby_events(socketio):
         socketio.emit("room_state", room_payload(lobby.lobby_id), to=lobby.lobby_id)
 
     @socketio.on("kick_player")
-    def on_kick_player(data):
+    def on_kick_player(data=None):
         """{lobby_id, player_id}: the creator removes a player from a waiting
         room; they can't join it again."""
         player = players.get(request.sid)
-        lobby = lobbies.get((data or {}).get("lobby_id"))
-        target = (data or {}).get("player_id")
+        data = _data(data)
+        lobby = lobbies.get(data.get("lobby_id"))
+        target = data.get("player_id")
         if not player or lobby is None:
             return
         if player.player_id != lobby.creator_id:
@@ -241,7 +255,8 @@ def register_lobby_events(socketio):
         print(f"[kick] {player.name} removed {target} from {lobby.name}")
 
     @socketio.on("send_message")
-    def on_message(data):
+    def on_message(data=None):
+        data = _data(data)
         player = players.get(request.sid)
         lobby_id = data.get("lobby_id")
         message_text = str(data.get("text") or "").strip()
@@ -273,31 +288,48 @@ def register_lobby_events(socketio):
         emit("new_message", {**message, "lobby_id": lobby_id}, to=lobby_id)
 
     @socketio.on("disconnect")
-    def on_disconnect():
+    def on_disconnect(reason=None):
         player = players.pop(request.sid, None)
         for lobby_id, sockets in list(watchers.items()):     # the games they had open
             if sockets.pop(request.sid, None) is not None:
                 emit_presence(socketio, lobby_id)
         if not player:
             return
+        print(f"[disconnect] {player.name}")
+        # Their waiting rooms: only if they don't come back (a page refresh
+        # reconnects within a second or two, and keeps them in, as host too).
+        app = current_app._get_current_object()
 
+        def later():
+            socketio.sleep(LEAVE_GRACE)
+            with app.app_context(), STATE_LOCK:
+                if not sids_of(player.player_id):
+                    _leave_waiting_rooms(player.player_id)
+        socketio.start_background_task(later)
+
+    def _leave_waiting_rooms(player_id):
+        """A player gone for good: out of every waiting room (a room left
+        empty goes, also one they created and never joined)."""
         to_delete, changed = [], []
         for lobby_id, lobby in lobbies.items():
             if lobby_id in active_games:
                 continue  # a running game keeps its players; they can reconnect
-            if player.player_id in lobby.members and not sids_of(player.player_id):
-                # (still connected in another tab: stays)
-                _remove_member(lobby, player.player_id)
+            if player_id in lobby.members:
+                _remove_member(lobby, player_id)
                 changed.append(lobby_id)
                 if not lobby.members:
                     to_delete.append(lobby_id)
                 else:
                     socketio.emit("room_state", room_payload(lobby_id), to=lobby_id)
+            elif not lobby.members and lobby.creator_id == player_id:
+                changed.append(lobby_id)
+                to_delete.append(lobby_id)
 
         for lobby_id in to_delete:
             del lobbies[lobby_id]
         for lobby_id in changed:      # (includes the deleted ones)
             store_lobby(lobby_id)
+        if changed:
+            emit_lobbies(socketio)
 
-        emit_lobbies(socketio)
-        print(f"[disconnect] {player.name}")
+    register_lobby_events.leave_waiting_rooms = _leave_waiting_rooms     # (for the tests)

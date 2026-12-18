@@ -25,6 +25,7 @@ from flask import current_app
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
 
 from lib.event_store import apply_patch, state_hash
 from lib.schema import rename_game
@@ -250,11 +251,33 @@ def waiting_lobbies():
 # ── Players ──────────────────────────────────────────────────────────────────
 
 def player_by_token(token):
-    """The player logged in with this session token, or None."""
+    """The player logged in with this session token, or None. A session
+    ends with its cookie (SESSION_MAX_AGE after the login), here too: an old
+    cookie kept somewhere doesn't log anyone in."""
     if not token:
         return None
     session = db.session.get(SessionModel, token)
-    return db.session.get(PlayerModel, session.player_id) if session else None
+    if session is None or _expired_session(session):
+        return None
+    return db.session.get(PlayerModel, session.player_id)
+
+
+def _expired_session(session):
+    created = session.created_at
+    if created is None:
+        return False
+    created = created if created.tzinfo else created.replace(tzinfo=timezone.utc)
+    return created < _now() - timedelta(seconds=SESSION_MAX_AGE)
+
+
+def cleanup_logins(now=None):
+    """Delete the sessions past SESSION_MAX_AGE and the email links past
+    their time (run daily with the old games). Returns how many went."""
+    now = now or _now()
+    sessions = SessionModel.query.filter(SessionModel.created_at < now - timedelta(seconds=SESSION_MAX_AGE)).delete()
+    links = EmailTokenModel.query.filter(EmailTokenModel.expires_at < now).delete()
+    db.session.commit()
+    return sessions + links
 
 
 def _new_session(player):
@@ -342,8 +365,18 @@ def create_account(name, password, token=None):
     player.password_hash = generate_password_hash(password)
     if token is None:
         token = _new_session(player)
-    db.session.commit()
+    _commit_or("That name is taken")          # someone took it in the same moment
     return player, token
+
+
+def _commit_or(message):
+    """Commit; a unique name or email taken meanwhile (by a request at the
+    same moment) becomes an AccountError with this message."""
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise AccountError(message) from None
 
 
 def account_login(name, password):
@@ -441,7 +474,7 @@ def confirm_email(code):
         raise AccountError("That email belongs to another account")
     player = db.session.get(PlayerModel, row.player_id)
     player.email, player.email_key = row.email, row.email.casefold()
-    db.session.commit()
+    _commit_or("That email belongs to another account")
     return player
 
 
@@ -449,7 +482,7 @@ def ask_to_reset(name_or_email):
     """Forgot the password: (player, code) for the account with this name or
     confirmed email, or (None, None). The caller emails the link."""
     text = (name_or_email or "").strip()
-    player = _email_owner(text) if "@" in text else account_by_name(text)
+    player = (_email_owner(text) if "@" in text else None) or account_by_name(text)   # (a name may have an @)
     if player is None or not player.is_account or not player.email:
         return None, None
     code = _new_link_code(player, "reset", RESET_MINUTES)
