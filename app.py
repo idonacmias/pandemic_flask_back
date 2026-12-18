@@ -12,6 +12,9 @@ Settings (environment variables):
   COOKIE_SECURE     1 = send the login cookie over HTTPS only (set it when the
                     site is served over HTTPS)
   DATABASE_URL      see db.py
+  TRUST_PROXY       1 = behind a reverse proxy (deploy/): take the player's
+                    address from X-Forwarded-For
+  PORT, THREADS     the production server (gunicorn.conf.py)
   SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST, SMTP_PORT
                     sending email (password reset): see lib/mailer.py and .env.example
   PUBLIC_URL        where the game's pages are, for the links in emails
@@ -28,6 +31,7 @@ load_env()             # back/.env, before anything reads the settings
 from flask import Flask
 from flask_cors import CORS
 from flask_socketio import SocketIO
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from db import init_db, upgrade_database
 from games import restore_games, cleanup_every_day
@@ -40,6 +44,11 @@ from lib.game_events import register_game_events
 def create_app():
     app = Flask(__name__)
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+    if os.environ.get("TRUST_PROXY") == "1":
+        # Behind one reverse proxy (Caddy in deploy/): the player's real
+        # address comes from its X-Forwarded-For (the login and reset limits
+        # count per address), HTTPS from X-Forwarded-Proto.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     init_db(app)   # back/instance/pandemic.db unless DATABASE_URL says otherwise
 
     # Cookies need credentials, and credentials need named origins (not "*").

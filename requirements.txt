@@ -6,3 +6,4 @@ python-socketio
 flask-sqlalchemy
 simple-websocket
 flask-migrate
+gunicorn
