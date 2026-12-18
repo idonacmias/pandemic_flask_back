@@ -11,12 +11,13 @@ from sqlalchemy import text
 import db as store
 from lib import schema
 from tests.test_event_store import record_random_game
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 
 class PersistenceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        os.environ["DATABASE_URL"] = f"sqlite:///{self.tmp.name}/t.db"
+        os.environ["DATABASE_URL"] = test_database("t", self.tmp.name)
         self.app = Flask(__name__, instance_path=self.tmp.name)
         store.init_db(self.app)
         self.ctx = self.app.app_context()
@@ -58,6 +59,7 @@ class PersistenceTests(unittest.TestCase):
     def test_rebuild_from_events(self):
         events, final = record_random_game(11)
         for every in (None, 7):                       # only the setup snapshot / several
+            store.db.session.remove()                 # (an open read would block drop_all on PostgreSQL)
             store.db.drop_all(); store.db.create_all()
             self._store(events, every)
             rebuilt = store.rebuild_game(store.db.session.get(store.GameRecordModel, "L1"))

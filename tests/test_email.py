@@ -6,9 +6,10 @@ import re
 import tempfile
 import unittest
 from datetime import timedelta
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/email.db"
+os.environ["DATABASE_URL"] = test_database("email", _tmp.name)
 for key in ("SMTP_USER", "SMTP_PASSWORD", "PUBLIC_URL"):
     os.environ[key] = ""                      # test mode, whatever back/.env says (set: the file can't fill it)
 os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)

@@ -4,9 +4,10 @@ import json
 import os
 import tempfile
 import unittest
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/sync.db"
+os.environ["DATABASE_URL"] = test_database("sync", _tmp.name)
 os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
 from app import app, socketio            # noqa: E402  (after DATABASE_URL)
 import games                              # noqa: E402

@@ -8,9 +8,10 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/stats.db"
+os.environ["DATABASE_URL"] = test_database("stats", _tmp.name)
 os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
 from app import app, socketio            # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
@@ -108,10 +109,12 @@ class PlayedGameTests(unittest.TestCase):
 
     def test_backfill_and_on_demand_for_games_without_stats(self):
         with app.app_context():
+            store.StatsMemberModel.query.filter_by(game_id=self.room).delete()     # (its players first)
             store.db.session.delete(store.db.session.get(store.GameStatsModel, self.room))
             store.db.session.commit()
             self.assertEqual(store.backfill_game_stats(), 1)
             self.assertEqual(store.backfill_game_stats(), 0)
+            store.StatsMemberModel.query.filter_by(game_id=self.room).delete()     # (its players first)
             store.db.session.delete(store.db.session.get(store.GameStatsModel, self.room))
             store.db.session.commit()
         self.assertEqual(self.ann.http.get(f"/game/{self.room}/stats").status_code, 200)   # made then

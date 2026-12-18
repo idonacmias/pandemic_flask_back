@@ -11,6 +11,7 @@ from flask import Flask
 from sqlalchemy import inspect, text
 
 import db as store
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 
 class _DatabaseCase(unittest.TestCase):
@@ -19,7 +20,7 @@ class _DatabaseCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "m.db")
-        os.environ["DATABASE_URL"] = f"sqlite:///{self.path}"
+        os.environ["DATABASE_URL"] = test_database("m", self.tmp.name)
         self.app = Flask(__name__, instance_path=self.tmp.name)
         store.init_db(self.app)
         self.ctx = self.app.app_context()
@@ -67,7 +68,8 @@ class MigrationTests(_DatabaseCase):
         self.assertIn("waiting_lobbies", inspect(store.db.engine).get_table_names())
         self.assertEqual(store.db.session.execute(text("SELECT name FROM players")).scalars().all(), ["Ann"])
         self.assertEqual(store.player_by_token("t1").name, "Ann")         # still logged in (0005: sessions)
-        self.assertTrue(os.path.exists(f"{self.path}.before-{head}"), "no backup made")
+        if not POSTGRES:                                # (a SQLite file is copied first)
+            self.assertTrue(os.path.exists(f"{self.path}.before-{head}"), "no backup made")
 
 
 if __name__ == "__main__":
@@ -101,6 +103,7 @@ class RenameMigrationTests(_DatabaseCase):
         final = self.store_game()
         store.db.session.remove()
 
+        store.db.session.remove()          # (a read left open would block the change on PostgreSQL)
         flask_migrate.downgrade(directory=store.MIGRATIONS_DIR, revision="0002_share_token")
         store.db.session.remove()
         old = self.events()
@@ -122,6 +125,7 @@ class RenameMigrationTests(_DatabaseCase):
     def test_a_corrupt_event_stays_corrupt(self):
         store.upgrade_database()
         self.store_game()
+        store.db.session.remove()          # (a read left open would block the change on PostgreSQL)
         flask_migrate.downgrade(directory=store.MIGRATIONS_DIR, revision="0002_share_token")
         store.db.session.remove()
         row = store.GameEventModel.query.filter_by(game_id="G1", seq=5).one()

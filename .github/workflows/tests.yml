@@ -24,3 +24,27 @@ jobs:
         run: |
           uv run python -c "from app import app"
           uv run python -m tools.verify_games
+
+  postgres:
+    # the same tests on PostgreSQL, as in production (Neon)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install (exactly the locked versions)
+        run: uv sync --locked
+
+      - name: Unit, migration and socket tests on PostgreSQL
+        env:
+          TEST_POSTGRES: postgresql://postgres:ci@127.0.0.1:5432/postgres
+        run: uv run python -m unittest discover tests -v

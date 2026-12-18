@@ -5,9 +5,10 @@ import os
 import tempfile
 import unittest
 from datetime import timedelta
+from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/cleanup.db"
+os.environ["DATABASE_URL"] = test_database("cleanup", _tmp.name)
 os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
 from app import app                       # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402

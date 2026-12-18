@@ -37,10 +37,25 @@ SNAPSHOT_EVERY = int(os.environ.get("SNAPSHOT_EVERY", "100"))
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
 
 
+def database_url(url=None):
+    """DATABASE_URL as SQLAlchemy wants it. PostgreSQL addresses come as
+    postgres:// or postgresql:// (Neon, Render): they get the psycopg driver."""
+    url = url or os.environ.get("DATABASE_URL") or "sqlite:///pandemic.db"
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
 def init_db(app):
     """Point the app at the database: back/instance/pandemic.db unless
-    DATABASE_URL says otherwise (the server and tools/ use this same setup)."""
-    app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get("DATABASE_URL", "sqlite:///pandemic.db")
+    DATABASE_URL says otherwise, e.g. a PostgreSQL address (the server and
+    tools/ use this same setup)."""
+    app.config["SQLALCHEMY_DATABASE_URI"] = database_url()
+    if not app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite"):
+        # a hosted database closes idle connections (Neon: after 5 minutes):
+        # check each one before use instead of failing a request
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 280}
     db.init_app(app)
     Migrate(app, db, directory=MIGRATIONS_DIR)
 
@@ -52,6 +67,9 @@ def upgrade_database():
     from alembic.migration import MigrationContext
     from alembic.script import ScriptDirectory
 
+    # this thread's session may hold a read open: on PostgreSQL the changes
+    # below (another connection) would wait for it forever
+    db.session.remove()
     script = ScriptDirectory.from_config(current_app.extensions["migrate"].migrate.get_config(MIGRATIONS_DIR))
     head = script.get_current_head()
     with db.engine.connect() as connection:
