@@ -1,17 +1,21 @@
 """The HTTP routes: login with a cookie, the lobby list, replays and share links."""
 import os
+import secrets
 import time
+from urllib.parse import quote, unquote
 
-from flask import jsonify, request
+from flask import jsonify, redirect, request
 
 import db as store
-from lib import account_mail
+from lib import account_mail, google_login
 from games import get_game, public_game
 from lib.locking import locked
 from replay import replay_response
 from server_state import cookie_player, lobbies_payload, lobbies, active_games
 
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE") == "1"
+GOOGLE_COOKIE = "pandemic_google"      # state, PKCE verifier and where to go back, while at Google
+GOOGLE_MINUTES = 10
 
 
 class FailureLimit:
@@ -44,8 +48,8 @@ reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address
 
 def register_routes(app):
     # ── Login with a cookie ──────────────────────────────────────────────────
-    def _logged_in(player, token):
-        response = jsonify(player.to_dict())
+    def _logged_in(player, token, response=None):
+        response = response or jsonify(player.to_dict())
         response.set_cookie(store.SESSION_COOKIE, token,
                             max_age=store.SESSION_MAX_AGE, httponly=True, samesite="Lax",
                             secure=COOKIE_SECURE or request.is_secure)
@@ -112,7 +116,62 @@ def register_routes(app):
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
-        return jsonify({**player.to_dict(), "email": player.email, "games": store.games_of_player(player.id)})
+        return jsonify({**player.to_dict(), "email": player.email, "password": player.password_hash is not None,
+                        "google": player.google_id is not None, "games": store.games_of_player(player.id)})
+
+    # ── Log in with Google (lib/google_login.py) ─────────────────────────────
+
+    @app.route("/auth/google", methods=["GET"])
+    def http_google_enabled():
+        """Is "Continue with Google" set up on this server?"""
+        return jsonify({"enabled": google_login.configured()})
+
+    def _google_callback_url():
+        # (Google checks it against the addresses registered for the app)
+        return request.url_root.rstrip("/") + "/auth/google/callback"
+
+    def _safe_path(path):
+        return path if isinstance(path, str) and path.startswith("/") and not path.startswith("//") else "/lobbies"
+
+    def _to_page(path, error=None):
+        """Back to the game's pages (PUBLIC_URL, as in the emails): to `path`,
+        or with an error, to the login page, which shows it."""
+        if error:
+            path = f"/?next={quote(path, safe='')}&google_error={quote(error, safe='')}"
+        return redirect(account_mail.public_url() + path)
+
+    @app.route("/auth/google/start", methods=["GET"])
+    def http_google_start():
+        """?next=<page>&lang=<en|he>: off to Google's page; back at the callback."""
+        next_page = _safe_path(request.args.get("next"))
+        if not google_login.configured():
+            return _to_page(next_page, "Google login isn't set up on this server")
+        state, verifier = google_login.new_secrets()
+        response = redirect(google_login.auth_link(_google_callback_url(), state, verifier, request.args.get("lang")))
+        response.set_cookie(GOOGLE_COOKIE, f"{state}.{verifier}.{quote(next_page, safe='')}",
+                            max_age=GOOGLE_MINUTES * 60, httponly=True, samesite="Lax",
+                            secure=COOKIE_SECURE or request.is_secure, path=request.script_root + "/auth/google")
+        return response
+
+    @app.route("/auth/google/callback", methods=["GET"])
+    def http_google_callback():
+        """Google sends the player back here: ?state&code, or ?error when
+        they said no. Logs in (lib/google_login.py, db.google_login)."""
+        saved = request.cookies.get(GOOGLE_COOKIE, "").split(".", 2)
+        if len(saved) != 3 or not secrets.compare_digest(saved[0], request.args.get("state", "")):
+            return _to_page("/lobbies", "The Google login took too long: try again")
+        verifier, next_page = saved[1], _safe_path(unquote(saved[2]))
+        if request.args.get("error") or not request.args.get("code"):
+            response = _to_page(next_page, "Google login was cancelled")
+        else:
+            try:
+                claims = google_login.identity(request.args["code"], _google_callback_url(), verifier)
+                player, token = store.google_login(claims, request.cookies.get(store.SESSION_COOKIE))
+                response = _logged_in(player, token, _to_page(next_page))
+            except (google_login.GoogleError, store.AccountError) as e:
+                response = _to_page(next_page, str(e))
+        response.delete_cookie(GOOGLE_COOKIE, path=request.script_root + "/auth/google")
+        return response
 
     # ── Email: confirm an address, reset a forgotten password ────────────────
 

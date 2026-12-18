@@ -165,3 +165,39 @@ Without any mail settings the server is in test mode: the emails are printed in
 its log instead (the tests and `npm run e2e` always run in test mode: `MAIL_MODE=test`). The
 links point to `PUBLIC_URL` (default: the first of `FRONTEND_ORIGINS`).
 Another mail service works the same way: `SMTP_HOST` and `SMTP_PORT`.
+
+## Log in with Google
+
+"Continue with Google" on the login page (and "Connect Google" on the
+profile) shows when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set
+(`lib/google_login.py`). The player goes to Google's page and comes back to
+`/auth/google/callback`, which logs them in to:
+
+- the account already connected to that Google account;
+- else the account whose confirmed email is the Google account's (it is connected);
+- else the account logged in in that browser (the profile's "Connect Google");
+- else a new account named after the Google name ("Dana 2" if taken). A
+  guest in that browser becomes it and keeps their games.
+
+An account made this way has no password until it adds one on the profile.
+
+Registering the game with Google (free, once):
+
+1. [console.cloud.google.com](https://console.cloud.google.com), signed in with
+   the game's Gmail: create a project, e.g. "Pandemic Game".
+2. **APIs & Services → OAuth consent screen** (or **Google Auth Platform**):
+   app name, support email, audience **External**, contact email. Under
+   **Audience → Test users**, add the Google accounts that may log in while the
+   app is in testing (yours, friends': up to 100).
+3. **Clients → Create client**, type **Web application**. Under
+   **Authorized redirect URIs** add `http://localhost:5000/auth/google/callback`
+   (and later the real one, `https://<your address>/api/auth/google/callback`).
+   No "JavaScript origins" are needed.
+4. Copy the Client ID and Client secret into `back/.env` as `GOOGLE_CLIENT_ID`
+   and `GOOGLE_CLIENT_SECRET`, and restart the server.
+
+The callback address is the server's own address, as the browser reached it:
+open the game at `localhost` (not `127.0.0.1`), or register both. After
+Google, the player goes back to `PUBLIC_URL`. To let anyone (not only the test
+users) log in, **Publish app** on the consent screen: for the name and email
+only, Google needs no review (a logo would need one).

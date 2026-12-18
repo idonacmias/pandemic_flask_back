@@ -56,6 +56,14 @@ Check it: open the address, create an account with your email, and open the
 confirmation link that arrives. In Render's **Logs**, each email shows as
 `[mail] sent ...`.
 
+### Log in with Google (optional)
+
+In Google Cloud Console, add `https://<the game's address>/api/auth/google/callback`
+to the OAuth client's **Authorized redirect URIs** (README.md, "Log in with
+Google"). In Render → the service → **Environment**, add `GOOGLE_CLIENT_ID`
+and `GOOGLE_CLIENT_SECRET`; it redeploys by itself. To let everyone log in
+with Google, not only the test users: **Publish app** on the consent screen.
+
 ## Good to know
 
 - **Sleeping.** After 15 minutes without visitors the free service sleeps; the

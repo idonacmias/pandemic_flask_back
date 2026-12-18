@@ -28,6 +28,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from lib.event_store import apply_patch, state_hash
+from lib.google_login import verified_email
 from lib.schema import rename_game
 
 db = SQLAlchemy()
@@ -99,15 +100,16 @@ class PlayerModel(db.Model):
     id = db.Column(db.String(36), primary_key=True)
     name = db.Column(db.String(80), nullable=False)
     name_key = db.Column(db.String(80), unique=True, index=True)    # accounts only: the name, lower-cased
-    password_hash = db.Column(db.String(255))                       # None: a guest
+    password_hash = db.Column(db.String(255))                       # None: a guest, or an account that logs in with Google only
     email = db.Column(db.String(254))                               # confirmed address, for password resets
     email_key = db.Column(db.String(254), unique=True, index=True)  # the same, lower-cased
+    google_id = db.Column(db.String(255), unique=True, index=True)  # logs in with this Google account ("sub")
     created_at = db.Column(db.DateTime(timezone=True), default=_now)
     last_seen = db.Column(db.DateTime(timezone=True), default=_now, onupdate=_now)
 
     @property
     def is_account(self):
-        return self.password_hash is not None
+        return self.password_hash is not None or self.google_id is not None
 
     def to_dict(self):
         return {"id": self.id, "name": self.name, "account": self.is_account}
@@ -383,6 +385,8 @@ def account_login(name, password):
     """Log in to an account: a new session (other devices stay logged in).
     Returns (player, token)."""
     player = account_by_name(name or "")
+    if player is not None and player.password_hash is None:
+        raise AccountError("This account logs in with Google")
     if player is None or not check_password_hash(player.password_hash, password or ""):
         raise AccountError("Wrong name or password")
     token = _new_session(player)
@@ -391,7 +395,9 @@ def account_login(name, password):
 
 
 def change_password(player, old, new):
-    if not check_password_hash(player.password_hash, old or ""):
+    """A new password; the old one must be given, unless the account had none
+    (it logs in with Google: then this adds a password)."""
+    if player.password_hash is not None and not check_password_hash(player.password_hash, old or ""):
         raise AccountError("Wrong password")
     if not PASSWORD_MIN <= len(new or "") <= PASSWORD_MAX:
         raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
@@ -452,7 +458,7 @@ def ask_to_confirm_email(player, email, password=None):
     be right (an address decides who can reset the password)."""
     if not player.is_account:
         raise AccountError("Guests have no password: create an account")
-    if password is not None and not check_password_hash(player.password_hash, password):
+    if password is not None and player.password_hash is not None and not check_password_hash(player.password_hash, password):
         raise AccountError("Wrong password")
     email = (email or "").strip()
     if len(email) > EMAIL_MAX or not _EMAIL.match(email):
@@ -502,6 +508,58 @@ def reset_password(code, password):
     SessionModel.query.filter_by(player_id=player.id).delete()
     token = _new_session(player)
     db.session.commit()
+    return player, token
+
+
+def _free_name(wanted):
+    """An account name from a Google name: the name itself, or with a
+    number added ("Dana 2") when an account has it already."""
+    base = " ".join(str(wanted or "").split())[:NAME_MAX].strip() or "Player"
+    name, n = base, 1
+    while account_by_name(name) is not None:
+        n += 1
+        name = f"{base[:NAME_MAX - len(str(n)) - 1].rstrip()} {n}"
+    return name
+
+
+def google_login(claims, token=None):
+    """Log in with a Google account (claims: its identity, lib/google_login.py):
+    - the account already connected to it;
+    - else the account whose confirmed email is the Google account's
+      (confirmed by Google too): it is connected now;
+    - else the account logged in in this browser, if it has no Google
+      account yet: it is connected now (the profile's "Connect Google");
+    - else a new account, named after the Google name; if this browser plays
+      as a guest, that guest becomes it (its games and statistics stay).
+    The account gets the Google email if it has none. Returns (player, token)."""
+    sub = str(claims["sub"])
+    email = verified_email(claims)
+    current = player_by_token(token)
+    player = PlayerModel.query.filter_by(google_id=sub).first()
+    if player is None and email:
+        player = _email_owner(email)
+        if player is not None and player.google_id is not None:     # (connected to another Google account)
+            player = None
+    if player is None and current is not None and current.is_account and current.google_id is None:
+        player = current
+    if player is None:
+        name = _free_name(claims.get("name") or claims.get("given_name") or (email or "").split("@")[0])
+        if current is not None and not current.is_account:
+            player = current
+        else:
+            player = PlayerModel(id=str(uuid.uuid4()))
+            db.session.add(player)
+        player.name, player.name_key = name, name_key(name)
+    player.google_id = sub
+    if email and not player.email and _email_owner(email) is None:
+        player.email, player.email_key = email, email.casefold()
+    if player is not current:
+        if current is not None:               # this browser was someone else: not any more
+            session = db.session.get(SessionModel, token)
+            if session is not None:
+                db.session.delete(session)
+        token = _new_session(player)
+    _commit_or("That Google account is connected to another account: try again")
     return player, token
 
 

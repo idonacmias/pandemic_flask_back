@@ -21,8 +21,10 @@ Settings (environment variables):
   BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
   SMTP_PORT, MAIL_MODE
                     sending email (password reset): see lib/mailer.py and .env.example
-  PUBLIC_URL        where the game's pages are, for the links in emails
-                    (default: the first address in FRONTEND_ORIGINS)
+  PUBLIC_URL        where the game's pages are, for the links in emails and
+                    the way back from Google (default: the first address in FRONTEND_ORIGINS)
+  GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+                    log in with Google: lib/google_login.py, README.md
   (any of these may be in back/.env instead: lib/settings.py)
 """
 import os
