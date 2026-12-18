@@ -15,7 +15,8 @@ Settings (environment variables):
   TRUST_PROXY       1 = behind a reverse proxy (deploy/): take the player's
                     address from X-Forwarded-For
   PORT, THREADS     the production server (gunicorn.conf.py)
-  SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST, SMTP_PORT
+  BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
+  SMTP_PORT, MAIL_MODE
                     sending email (password reset): see lib/mailer.py and .env.example
   PUBLIC_URL        where the game's pages are, for the links in emails
                     (default: the first address in FRONTEND_ORIGINS)

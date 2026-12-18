@@ -9,7 +9,7 @@ from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("cleanup", _tmp.name)
-os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
+os.environ["MAIL_MODE"] = "test"           # never real email from the tests (lib/mailer.py)
 from app import app                       # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import games                              # noqa: E402

@@ -1,6 +1,7 @@
 """Email for accounts, in test mode (no SMTP settings: lib/mailer.outbox):
 confirming an address, "forgot my password", the reset link.
 Run from back/:  python -m unittest discover tests"""
+import json
 import os
 import re
 import tempfile
@@ -10,9 +11,8 @@ from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("email", _tmp.name)
-for key in ("SMTP_USER", "SMTP_PASSWORD", "PUBLIC_URL"):
-    os.environ[key] = ""                      # test mode, whatever back/.env says (set: the file can't fill it)
-os.environ.setdefault("SMTP_USER", "")      # never real email from the tests (see lib/mailer.py)
+os.environ["PUBLIC_URL"] = ""                # the default address, whatever back/.env says
+os.environ["MAIL_MODE"] = "test"           # never real email from the tests (lib/mailer.py)
 from app import app                       # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import routes                             # noqa: E402
@@ -112,6 +112,36 @@ class EmailTests(unittest.TestCase):
         guest.post("/login", json={"name": "Visitor"})
         self.assertEqual(guest.post("/account/email", json={"email": "v@example.com", "password": ""}).status_code, 400)
         self.assertEqual(a.get("/me").get_json()["email"], "adi@example.com")
+
+    def test_brevo_request(self):
+        """Brevo's API gets the email as JSON with the key in a header; its errors come back readable."""
+        import io
+        import urllib.error
+        from unittest import mock
+        sent = []
+
+        class Reply(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_urlopen(request, timeout):
+            sent.append(request)
+            if request.get_header("Api-key") == "bad":
+                raise urllib.error.HTTPError(request.full_url, 401, "", {}, io.BytesIO(b'{"message":"Key not found"}'))
+            return Reply(b'{"messageId": "<1@brevo>"}')
+
+        settings = {"BREVO_API_KEY": "key-1", "MAIL_FROM": "game@example.com", "MAIL_MODE": ""}
+        with mock.patch.dict(os.environ, settings), mock.patch("urllib.request.urlopen", fake_urlopen):
+            self.assertEqual(mailer.how(), "brevo")
+            self.assertEqual(mailer.send_brevo("p@example.com", "Hi", "Text"), {"messageId": "<1@brevo>"})
+            os.environ["BREVO_API_KEY"] = "bad"
+            with self.assertRaisesRegex(urllib.error.URLError, "Brevo said 401: .*Key not found"):
+                mailer.send_brevo("p@example.com", "Hi", "Text")
+        body = json.loads(sent[0].data)
+        self.assertEqual((sent[0].full_url, sent[0].get_header("Api-key")), (mailer.BREVO_URL, "key-1"))
+        self.assertEqual(body, {"sender": {"name": "Pandemic Game", "email": "game@example.com"},
+                                "to": [{"email": "p@example.com"}], "subject": "Hi", "textContent": "Text"})
+        self.assertEqual(mailer.how(), "test")                       # back to the tests' own mode
 
     def test_settings_file(self):
         path = os.path.join(_tmp.name, "test.env")

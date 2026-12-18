@@ -155,7 +155,13 @@ committed; copy `.env.example`):
 3. In `back/.env`: `SMTP_USER=` the Gmail address, `SMTP_PASSWORD=` the App Password.
 4. Restart the server. Its log says `[mail] sent ...` for each email.
 
-Without those settings the server is in test mode: the emails are printed in
-its log instead (the tests and `npm run e2e` always run in test mode). The
+Where the mail ports are blocked (Render's free plan), use Brevo instead,
+which sends over HTTPS: in its free account confirm the sender address
+(Senders, Domains & Dedicated IPs), make an API key (SMTP & API -> API Keys),
+and set `BREVO_API_KEY` and `MAIL_FROM` (the sender). With both set, Brevo is
+used. `uv run python -m tools.send_test_mail you@example.com` checks either.
+
+Without any mail settings the server is in test mode: the emails are printed in
+its log instead (the tests and `npm run e2e` always run in test mode: `MAIL_MODE=test`). The
 links point to `PUBLIC_URL` (default: the first of `FRONTEND_ORIGINS`).
 Another mail service works the same way: `SMTP_HOST` and `SMTP_PORT`.
