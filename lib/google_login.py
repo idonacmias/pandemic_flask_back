@@ -102,3 +102,11 @@ def verified_email(claims):
     email = claims.get("email")
     ok = claims.get("email_verified") in (True, "true")
     return email.strip() if ok and isinstance(email, str) and email.strip() else None
+
+
+def owns_email(claims):
+    """Is the Google account still the owner of its email? Only for Gmail and
+    Google Workspace addresses (hd): another address was confirmed once, when
+    the Google account was made, and may belong to someone else by now."""
+    email = verified_email(claims)
+    return bool(email) and (email.casefold().endswith("@gmail.com") or bool(claims.get("hd")))

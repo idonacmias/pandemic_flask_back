@@ -49,7 +49,7 @@ reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address
 def register_routes(app):
     # ── Login with a cookie ──────────────────────────────────────────────────
     def _logged_in(player, token, response=None):
-        response = response or jsonify(player.to_dict())
+        response = jsonify(player.to_dict()) if response is None else response
         response.set_cookie(store.SESSION_COOKIE, token,
                             max_age=store.SESSION_MAX_AGE, httponly=True, samesite="Lax",
                             secure=COOKIE_SECURE or request.is_secure)
@@ -104,12 +104,19 @@ def register_routes(app):
             return jsonify({"error": "Not logged in"}), 401
         if not player.is_account:
             return jsonify({"error": "Guests have no password: create an account"}), 400
+        if not _owner_checked(player):
+            return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
         try:
             store.change_password(player, body.get("old"), body.get("new"))
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True})
+
+    def _owner_checked(player):
+        """An account with a password gives it for changes like these; one
+        without (Google only) must have logged in with Google just now."""
+        return player.password_hash is not None or store.recent_login(request.cookies.get(store.SESSION_COOKIE))
 
     @app.route("/me", methods=["GET"])
     def http_me():
@@ -140,15 +147,31 @@ def register_routes(app):
             path = f"/?next={quote(path, safe='')}&google_error={quote(error, safe='')}"
         return redirect(account_mail.public_url() + path)
 
+    @app.route("/account/google", methods=["POST"])
+    def http_connect_google():
+        """{password}: the profile's "Connect Google": a code for
+        /auth/google/start?link=<code> (db.ask_to_connect_google)."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        try:
+            return jsonify({"code": store.ask_to_connect_google(player, str(_body().get("password") or ""))})
+        except store.AccountError as e:
+            return jsonify({"error": str(e)}), 400
+
     @app.route("/auth/google/start", methods=["GET"])
     def http_google_start():
-        """?next=<page>&lang=<en|he>: off to Google's page; back at the callback."""
+        """?next=<page>&lang=<en|he>[&link=<code>]: off to Google's page; back
+        at the callback. With link: Google is connected to this account."""
         next_page = _safe_path(request.args.get("next"))
         if not google_login.configured():
             return _to_page(next_page, "Google login isn't set up on this server")
         state, verifier = google_login.new_secrets()
+        link = request.args.get("link", "")
+        if not all(c.isascii() and (c.isalnum() or c in "-_") for c in link):
+            link = ""
         response = redirect(google_login.auth_link(_google_callback_url(), state, verifier, request.args.get("lang")))
-        response.set_cookie(GOOGLE_COOKIE, f"{state}.{verifier}.{quote(next_page, safe='')}",
+        response.set_cookie(GOOGLE_COOKIE, f"{state}.{verifier}.{link}.{quote(next_page, safe='')}",
                             max_age=GOOGLE_MINUTES * 60, httponly=True, samesite="Lax",
                             secure=COOKIE_SECURE or request.is_secure, path=request.script_root + "/auth/google")
         return response
@@ -157,16 +180,16 @@ def register_routes(app):
     def http_google_callback():
         """Google sends the player back here: ?state&code, or ?error when
         they said no. Logs in (lib/google_login.py, db.google_login)."""
-        saved = request.cookies.get(GOOGLE_COOKIE, "").split(".", 2)
-        if len(saved) != 3 or not secrets.compare_digest(saved[0], request.args.get("state", "")):
+        saved = request.cookies.get(GOOGLE_COOKIE, "").split(".", 3)
+        if len(saved) != 4 or not secrets.compare_digest(saved[0].encode(), request.args.get("state", "").encode()):
             return _to_page("/lobbies", "The Google login took too long: try again")
-        verifier, next_page = saved[1], _safe_path(unquote(saved[2]))
+        verifier, link, next_page = saved[1], saved[2] or None, _safe_path(unquote(saved[3]))
         if request.args.get("error") or not request.args.get("code"):
             response = _to_page(next_page, "Google login was cancelled")
         else:
             try:
                 claims = google_login.identity(request.args["code"], _google_callback_url(), verifier)
-                player, token = store.google_login(claims, request.cookies.get(store.SESSION_COOKIE))
+                player, token = store.google_login(claims, request.cookies.get(store.SESSION_COOKIE), link)
                 response = _logged_in(player, token, _to_page(next_page))
             except (google_login.GoogleError, store.AccountError) as e:
                 response = _to_page(next_page, str(e))
@@ -182,6 +205,8 @@ def register_routes(app):
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
+        if not _owner_checked(player):
+            return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
         try:
             email, code = store.ask_to_confirm_email(player, body.get("email"), str(body.get("password") or ""))

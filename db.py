@@ -28,7 +28,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from lib.event_store import apply_patch, state_hash
-from lib.google_login import verified_email
+from lib.google_login import owns_email, verified_email
 from lib.schema import rename_game
 
 db = SQLAlchemy()
@@ -522,26 +522,63 @@ def _free_name(wanted):
     return name
 
 
-def google_login(claims, token=None):
+GOOGLE_LINK_MINUTES = 10
+RECENT_LOGIN_MINUTES = 15
+
+
+def ask_to_connect_google(player, password):
+    """The profile's "Connect Google": the account's password, then a code
+    for /auth/google/start (?link=), so only its owner connects a Google
+    account to it (whoever has the Google account could log in to it)."""
+    if not player.is_account:
+        raise AccountError("Guests have no password: create an account")
+    if player.google_id is not None:
+        raise AccountError("Google is connected already")
+    if player.password_hash is not None and not check_password_hash(player.password_hash, password or ""):
+        raise AccountError("Wrong password")
+    code = _new_link_code(player, "google", GOOGLE_LINK_MINUTES)
+    db.session.commit()
+    return code
+
+
+def recent_login(token, minutes=RECENT_LOGIN_MINUTES):
+    """Was this browser logged in within the last minutes? (An account with
+    no password proves it is its owner by logging in with Google again.)"""
+    session = db.session.get(SessionModel, token) if token else None
+    if session is None or session.created_at is None:
+        return False
+    created = session.created_at if session.created_at.tzinfo else session.created_at.replace(tzinfo=timezone.utc)
+    return created >= _now() - timedelta(minutes=minutes)
+
+
+def google_login(claims, token=None, link=None):
     """Log in with a Google account (claims: its identity, lib/google_login.py):
+    - with `link` (a code from ask_to_connect_google): Google is connected to
+      that account, which must be the one logged in in this browser;
     - the account already connected to it;
-    - else the account whose confirmed email is the Google account's
-      (confirmed by Google too): it is connected now;
-    - else the account logged in in this browser, if it has no Google
-      account yet: it is connected now (the profile's "Connect Google");
+    - else the account whose confirmed email is the Google account's, if
+      Google is its owner (lib/google_login.owns_email): it is connected now;
     - else a new account, named after the Google name; if this browser plays
       as a guest, that guest becomes it (its games and statistics stay).
-    The account gets the Google email if it has none. Returns (player, token)."""
+    The account gets the Google email if it has none. This browser always
+    gets a new session (lib: recent_login). Returns (player, token)."""
     sub = str(claims["sub"])
     email = verified_email(claims)
     current = player_by_token(token)
     player = PlayerModel.query.filter_by(google_id=sub).first()
-    if player is None and email:
+    if link is not None:
+        row = _use_link_code(link, "google")
+        if current is None or row.player_id != current.id:
+            db.session.commit()
+            raise AccountError("Google login didn't work: try again")
+        if player is not None and player is not current:
+            db.session.commit()
+            raise AccountError("That Google account is connected to another account")
+        player = current
+    if player is None and email and owns_email(claims):
         player = _email_owner(email)
         if player is not None and player.google_id is not None:     # (connected to another Google account)
             player = None
-    if player is None and current is not None and current.is_account and current.google_id is None:
-        player = current
     if player is None:
         name = _free_name(claims.get("name") or claims.get("given_name") or (email or "").split("@")[0])
         if current is not None and not current.is_account:
@@ -553,13 +590,11 @@ def google_login(claims, token=None):
     player.google_id = sub
     if email and not player.email and _email_owner(email) is None:
         player.email, player.email_key = email, email.casefold()
-    if player is not current:
-        if current is not None:               # this browser was someone else: not any more
-            session = db.session.get(SessionModel, token)
-            if session is not None:
-                db.session.delete(session)
-        token = _new_session(player)
-    _commit_or("That Google account is connected to another account: try again")
+    session = db.session.get(SessionModel, token) if token else None
+    if session is not None:                   # (a new one: the login is recent)
+        db.session.delete(session)
+    token = _new_session(player)
+    _commit_or("Google login didn't work: try again")
     return player, token
 
 

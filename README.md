@@ -174,12 +174,16 @@ profile) shows when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set
 `/auth/google/callback`, which logs them in to:
 
 - the account already connected to that Google account;
-- else the account whose confirmed email is the Google account's (it is connected);
-- else the account logged in in that browser (the profile's "Connect Google");
+- else the account whose confirmed email is the Google account's, if Google
+  still owns that address (Gmail or Google Workspace): it is connected;
 - else a new account named after the Google name ("Dana 2" if taken). A
   guest in that browser becomes it and keeps their games.
 
-An account made this way has no password until it adds one on the profile.
+An account connects Google on its profile ("Connect Google"), after giving
+its password: being logged in isn't enough, since whoever owns the Google
+account could log in to it from then on. An account made with Google has no
+password until it adds one on the profile; adding one, or changing its email,
+needs a Google login in the last 15 minutes.
 
 Registering the game with Google (free, once):
 

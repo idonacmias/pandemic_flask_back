@@ -41,10 +41,10 @@ class GoogleTests(unittest.TestCase):
     def tearDown(self):
         os.environ["GOOGLE_CLIENT_ID"] = os.environ["GOOGLE_CLIENT_SECRET"] = ""
 
-    def google(self, browser, claims, next_page="/lobbies"):
+    def google(self, browser, claims, next_page="/lobbies", link=""):
         """Go through "Continue with Google" as the player with these claims;
         returns where the server sends the browser at the end."""
-        r = browser.get(f"/auth/google/start?next={next_page}&lang=he")
+        r = browser.get(f"/auth/google/start?next={next_page}&lang=he&link={link}")
         self.assertEqual(r.status_code, 302)
         asked = parse_qs(urlparse(r.headers["Location"]).query)
         self.assertEqual((asked["client_id"][0], asked["hl"][0]), (CLIENT, "he"))
@@ -101,34 +101,82 @@ class GoogleTests(unittest.TestCase):
         me = b.get("/me").get_json()
         self.assertEqual((me["name"], me["email"]), ("avi gee 2", None))       # (an unconfirmed email isn't taken)
 
-    def test_an_account_with_that_confirmed_email_is_connected(self):
+    def test_an_account_with_that_gmail_is_connected(self):
         b = app.test_client()
         b.post("/register", json={"name": "Maya Gee", "password": "secret-pass"})
+        b.post("/register", json={"name": "Maya Two", "password": "secret-pass"})
         with app.app_context():
-            player = routes.store.account_by_name("Maya Gee")
-            player.email, player.email_key = "maya@gee.example", "maya@gee.example"
+            for name, email in (("Maya Gee", "maya.gee.test@gmail.com"), ("Maya Two", "maya@gee.example")):
+                player = routes.store.account_by_name(name)
+                player.email, player.email_key = email, email
             routes.store.db.session.commit()
         other = app.test_client()
-        self.google(other, {"sub": "g-4", "name": "Maya K", "email": "MAYA@GEE.example", "email_verified": True})
+        self.google(other, {"sub": "g-4", "name": "Maya K", "email": "Maya.Gee.Test@gmail.com", "email_verified": True})
         me = other.get("/me").get_json()
         self.assertEqual((me["name"], me["google"], me["password"]), ("Maya Gee", True, True))
-        self.assertEqual(me["id"], b.get("/me").get_json()["id"])
+        # an address outside Gmail and Workspace may have changed hands since Google confirmed it: a new account
+        third = app.test_client()
+        self.google(third, {"sub": "g-4b", "name": "Maya Two", "email": "maya@gee.example", "email_verified": True})
+        self.assertEqual(third.get("/me").get_json()["name"], "Maya Two 2")
+        # the same address on a Workspace domain (hd) is the owner's
+        self.assertTrue(google_login.owns_email({"email": "a@school.example", "email_verified": True, "hd": "school.example"}))
 
-    def test_the_profile_connects_google_to_the_account(self):
+    def test_the_profile_connects_google_with_the_password(self):
         b = app.test_client()
         b.post("/register", json={"name": "Tal Gee", "password": "secret-pass"})
-        self.google(b, {"sub": "g-5", "name": "Someone Else", "email_verified": False}, next_page="/profile")
+        r = b.post("/account/google", json={"password": "wrong-pass"})
+        self.assertEqual((r.status_code, r.get_json()["error"]), (400, "Wrong password"))
+        code = b.post("/account/google", json={"password": "secret-pass"}).get_json()["code"]
+        self.google(b, {"sub": "g-5", "name": "Someone Else", "email_verified": False}, next_page="/profile", link=code)
         me = b.get("/me").get_json()
         self.assertEqual((me["name"], me["google"]), ("Tal Gee", True))
         other = app.test_client()
         self.google(other, {"sub": "g-5", "name": "Someone Else"})
         self.assertEqual(other.get("/me").get_json()["id"], me["id"])
+        r = b.post("/account/google", json={"password": "secret-pass"})
+        self.assertEqual(r.get_json()["error"], "Google is connected already")
+
+    def test_without_the_password_a_logged_in_account_is_never_connected(self):
+        # someone else at a computer where Tom is logged in uses their own Google account
+        b = app.test_client()
+        tom = b.post("/register", json={"name": "Tom Gee", "password": "secret-pass"}).get_json()
+        self.google(b, {"sub": "g-6", "name": "Visitor Gee"})
+        self.assertEqual(b.get("/me").get_json()["name"], "Visitor Gee")       # their own account
+        tom_again = app.test_client()
+        tom_again.post("/login", json={"name": "Tom Gee", "password": "secret-pass"})
+        self.assertFalse(tom_again.get("/me").get_json()["google"])
+        self.assertEqual(tom_again.get("/me").get_json()["id"], tom["id"])
+        # a code asked for by one account doesn't connect another
+        code = tom_again.post("/account/google", json={"password": "secret-pass"}).get_json()["code"]
+        where = self.google(b, {"sub": "g-7", "name": "Visitor Gee"}, link=code)
+        self.assertIn("google_error=", where)
+        self.assertFalse(tom_again.get("/me").get_json()["google"])
+        # a Google account connected elsewhere isn't moved
+        code = tom_again.post("/account/google", json={"password": "secret-pass"}).get_json()["code"]
+        where = self.google(tom_again, {"sub": "g-6", "name": "Visitor Gee"}, link=code)
+        self.assertIn("connected%20to%20another%20account", where)
+        self.assertEqual(tom_again.get("/me").get_json()["id"], tom["id"])
+
+    def test_no_password_changes_need_a_recent_google_login(self):
+        b = app.test_client()
+        self.google(b, {"sub": "g-8", "name": "Lior Gee"})
+        with app.app_context():                   # the login was 20 minutes ago
+            for session in routes.store.SessionModel.query.all():
+                session.created_at = session.created_at - routes.store.timedelta(minutes=20)
+            routes.store.db.session.commit()
+        for path, body in (("/account/password", {"new": "now-a-pass"}), ("/account/email", {"email": "l@gee.example"})):
+            r = b.post(path, json=body)
+            self.assertEqual((r.status_code, r.get_json()["error"]), (403, "For safety, log in with Google again first"))
+        self.google(b, {"sub": "g-8", "name": "Lior Gee"})                    # again: a new session
+        self.assertEqual(b.post("/account/password", json={"new": "now-a-pass"}).status_code, 200)
 
     def test_cancelled_expired_or_failed(self):
         b = app.test_client()
         b.get("/auth/google/start?next=/lobbies")
         r = b.get("/auth/google/callback?state=not-the-one&code=x")
         self.assertIn("google_error=The%20Google%20login%20took%20too%20long", r.headers["Location"])
+        r = b.get("/auth/google/callback?state=%C3%A9&code=x")              # (not ASCII)
+        self.assertIn("took%20too%20long", r.headers["Location"])
         r = b.get("/auth/google/start?next=/lobbies")
         state = parse_qs(urlparse(r.headers["Location"]).query)["state"][0]
         r = b.get(f"/auth/google/callback?state={state}&error=access_denied")
