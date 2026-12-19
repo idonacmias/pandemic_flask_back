@@ -30,6 +30,7 @@ class EmailTests(unittest.TestCase):
         mailer.outbox.clear()
         routes.login_limit.failures.clear()
         routes.reset_limit.failures.clear()
+        routes.account_mail.limit.sent.clear()
 
     def account(self, name, email=None):
         b = app.test_client()
@@ -76,10 +77,60 @@ class EmailTests(unittest.TestCase):
             self.assertEqual((r.status_code, r.get_json()), (200, {"ok": True}))
         self.assertEqual(mailer.outbox, [])                      # but nothing was sent
 
+    def test_a_stranger_gets_at_most_3_emails_and_no_text_of_the_sender(self):
+        c = app.test_client()
+        c.post("/register", json={"name": "Visit evil.example", "password": "12345678"})
+        ask = lambda email: c.post("/account/email", json={"email": email, "password": "12345678"})
+        self.assertEqual([ask(e).status_code for e in ("victim@gmail.com", "vic.tim@gmail.com", "Victim+1@gmail.com",
+                                                       "victim+2@googlemail.com")], [200, 200, 200, 429])
+        r = app.test_client().post("/register", json={"name": "Other", "password": "12345678", "email": "victim@gmail.com"})
+        self.assertEqual((r.status_code, r.get_json()["error"]), (429, "Too many emails: try again in an hour"))
+        self.assertEqual(app.test_client().post("/register", json={"name": "Other", "password": "12345678"}).status_code, 200)
+        self.assertEqual(len(mailer.outbox), 3)
+        self.assertNotIn("evil.example", "".join(m["subject"] + m["text"] for m in mailer.outbox))
+
+    def test_at_most_10_emails_from_one_internet_address(self):
+        register = lambda i, at: app.test_client().post(
+            "/register", json={"name": f"Player {i}", "password": "12345678", "email": f"p{i}@example.com"},
+            environ_base={"REMOTE_ADDR": at}).status_code
+        self.assertEqual([register(i, "1.1.1.1") for i in range(11)], [200] * 10 + [429])
+        self.assertEqual(register(20, "2.2.2.2"), 200)
+
+    def test_only_emails_that_go_out_count(self):
+        c = app.test_client()
+        c.post("/register", json={"name": "Clumsy", "password": "12345678"})
+        for _ in range(5):                                        # a wrong password, a taken name
+            c.post("/account/email", json={"email": "clumsy@example.com", "password": "wrong"})
+            app.test_client().post("/register", json={"name": "Clumsy", "password": "12345678", "email": "clumsy@example.com"})
+        self.assertEqual(c.post("/account/email", json={"email": "clumsy@example.com", "password": "12345678"}).status_code, 200)
+
+    def test_the_mail_limit_ends_after_an_hour(self):
+        now = [0]
+        limit = routes.account_mail.MailLimit(clock=lambda: now[0])
+        for _ in range(3):
+            self.assertIsNotNone(limit.take("a@b.cc", "1.1.1.1"))
+        now[0] = 3599
+        self.assertIsNone(limit.take("a@b.cc", "1.1.1.1"))
+        now[0] = 3600
+        self.assertIsNotNone(limit.take("a@b.cc", "1.1.1.1"))
+        self.assertEqual(len(limit.sent), 1)                      # nothing kept for good
+
+    def test_a_refused_reset_leaves_the_last_link_working(self):
+        c = app.test_client()
+        c.post("/register", json={"name": "Keeper", "password": "12345678", "email": "keeper@example.com"})
+        c.post("/account/email/confirm", json={"code": code_in(mailer.outbox[-1], "confirm-email")})
+        for name in ("Keeper", "Keeper", "keeper@example.com"):   # with the confirmation: 4 emails asked for
+            routes.reset_limit.failures.clear()
+            self.assertEqual(app.test_client().post("/password/forgot", json={"name": name}).get_json(), {"ok": True})
+        self.assertEqual(len(mailer.outbox), 3)
+        r = app.test_client().post("/password/reset", json={"code": code_in(mailer.outbox[-1], "reset-password"), "password": "new-pass1"})
+        self.assertEqual(r.status_code, 200)
+
     def test_reset_links_expire_and_are_limited(self):
         b = self.account("Lior", "lior@example.com")
         app.test_client().post("/account/email/confirm", json={"code": code_in(mailer.outbox[-1], "confirm-email")})
         mailer.outbox.clear()
+        routes.account_mail.limit.sent.clear()                   # (the confirmation counts there too)
         for _ in range(5):
             app.test_client().post("/password/forgot", json={"name": "Lior"})
         self.assertEqual(len(mailer.outbox), 3)                  # 3 an hour per account

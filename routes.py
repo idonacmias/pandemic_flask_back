@@ -85,6 +85,9 @@ def register_routes(app):
         browser becomes it). With an email: a confirmation link goes there."""
         body = _body()
         email = str(body.get("email") or "").strip()
+        counted = account_mail.limit.take(email, request.remote_addr) if email else None
+        if email and counted is None:
+            return jsonify({"error": account_mail.TOO_MANY}), 429
         try:
             if email:                                   # check it before making the account
                 store.ask_to_confirm_email_check(email)
@@ -92,8 +95,9 @@ def register_routes(app):
                                                  request.cookies.get(store.SESSION_COOKIE))
             if email:
                 email, code = store.ask_to_confirm_email(player, email)
-                account_mail.send_confirm(player, email, code, body.get("lang"))
+                account_mail.send_confirm(email, code, body.get("lang"))
         except store.AccountError as e:
+            account_mail.limit.give_back(counted)       # (nothing was sent)
             return jsonify({"error": str(e)}), 400
         return _logged_in(player, token)
 
@@ -128,8 +132,7 @@ def register_routes(app):
         """Why this browser's live connection is refused now (lib/capacity.py),
         or null: {error, max_players, per_address}."""
         player = cookie_player()
-        return jsonify({"error": capacity.places.refusal(player.id if player else None,
-                                                                 request.remote_addr),
+        return jsonify({"error": capacity.places.refusal(player.id if player else None, request.remote_addr),
                         "max_players": capacity.places.max_players,
                         "per_address": capacity.places.per_address})
 
@@ -223,11 +226,16 @@ def register_routes(app):
         if not _owner_checked(player):
             return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
+        email = str(body.get("email") or "").strip()
+        counted = account_mail.limit.take(email, request.remote_addr)
+        if counted is None:
+            return jsonify({"error": account_mail.TOO_MANY}), 429
         try:
-            email, code = store.ask_to_confirm_email(player, body.get("email"), str(body.get("password") or ""))
+            email, code = store.ask_to_confirm_email(player, email, str(body.get("password") or ""))
         except store.AccountError as e:
+            account_mail.limit.give_back(counted)
             return jsonify({"error": str(e)}), 400
-        account_mail.send_confirm(player, email, code, body.get("lang"))
+        account_mail.send_confirm(email, code, body.get("lang"))
         return jsonify({"sent_to": email})
 
     @app.route("/account/email/confirm", methods=["POST"])
@@ -246,11 +254,12 @@ def register_routes(app):
         doesn't tell who has an account)."""
         body = _body()
         text = str(body.get("name") or "")
-        address, key = request.remote_addr, ("reset", store.name_key(text))
+        address, key = capacity.same_home(request.remote_addr), ("reset", store.name_key(text))
         if not (reset_limit.blocked(address) or reset_limit.blocked(key)):
             reset_limit.failed(address)                  # counts every request
             reset_limit.failed(key)
-            player, code = store.ask_to_reset(text)
+            player, code = store.ask_to_reset(
+                text, lambda email: account_mail.limit.take(email, request.remote_addr) is not None)
             if player is not None:
                 account_mail.send_reset(player, code, body.get("lang"))
         return jsonify({"ok": True})

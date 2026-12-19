@@ -511,12 +511,13 @@ def confirm_email(code):
     return player
 
 
-def ask_to_reset(name_or_email):
+def ask_to_reset(name_or_email, may_send=lambda email: True):
     """Forgot the password: (player, code) for the account with this name or
-    confirmed email, or (None, None). The caller emails the link."""
+    confirmed email, or (None, None). The caller emails the link. may_send:
+    asked first, so that a refused request leaves the last link working."""
     text = (name_or_email or "").strip()
     player = (_email_owner(text) if "@" in text else None) or account_by_name(text)   # (a name may have an @)
-    if player is None or not player.is_account or not player.email:
+    if player is None or not player.is_account or not player.email or not may_send(player.email):
         return None, None
     code = _new_link_code(player, "reset", RESET_MINUTES)
     db.session.commit()

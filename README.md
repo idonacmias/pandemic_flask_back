@@ -163,6 +163,11 @@ confirmed, it works for logging in too, like the name. With one, "Forgot your pa
 once, for an hour, and logging in with the new password logs out every other
 device. Only hashes of the links' codes are stored.
 
+At most 3 emails an hour go to one inbox, and 10 an hour are sent for one
+internet address (`lib/account_mail.MailLimit`), so nobody can spam a stranger
+from the game's address. The confirmation email doesn't show the player's name
+(it could hold any text).
+
 The mail goes out through an SMTP account, set in `back/.env` (never
 committed; copy `.env.example`):
 
