@@ -60,7 +60,8 @@ def register_routes(app):
 
     @app.route("/login", methods=["POST"])
     def http_login():
-        """{name, password}: log in to an account. {name} alone: play as a guest."""
+        """{name, password}: log in to an account (name: its name or confirmed
+        email). {name} alone: play as a guest."""
         body = _body()
         name, password = str(body.get("name") or ""), body.get("password")
         token = request.cookies.get(store.SESSION_COOKIE)

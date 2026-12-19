@@ -142,8 +142,8 @@ all come back.
 
 ## Email (password reset)
 
-Accounts may give an email address (confirmed by a link sent to it). With
-one, "Forgot your password?" on the login page sends a reset link: it works
+Accounts may give an email address (confirmed by a link sent to it). Once
+confirmed, it works for logging in too, like the name. With one, "Forgot your password?" on the login page sends a reset link: it works
 once, for an hour, and logging in with the new password logs out every other
 device. Only hashes of the links' codes are stored.
 

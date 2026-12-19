@@ -381,14 +381,20 @@ def _commit_or(message):
         raise AccountError(message) from None
 
 
-def account_login(name, password):
-    """Log in to an account: a new session (other devices stay logged in).
-    Returns (player, token)."""
-    player = account_by_name(name or "")
-    if player is not None and player.password_hash is None:
-        raise AccountError("This account logs in with Google")
-    if player is None or not check_password_hash(player.password_hash, password or ""):
-        raise AccountError("Wrong name or password")
+def account_login(name_or_email, password):
+    """Log in to an account by its name or confirmed email: a new session
+    (other devices stay logged in). Returns (player, token)."""
+    text = (name_or_email or "").strip()
+    is_email = "@" in text
+    # A name may have an @ too, even be someone else's email: the password
+    # tells which of the two accounts is meant.
+    found = [p for p in (_email_owner(text) if is_email else None, account_by_name(text)) if p is not None]
+    player = next((p for p in found if p.password_hash and check_password_hash(p.password_hash, password or "")), None)
+    if player is None:
+        if found and all(p.password_hash is None for p in found):
+            raise AccountError("This account logs in with Google")
+        raise AccountError("Wrong email or password. An email works only after you confirm it: until then, use your name"
+                           if is_email else "Wrong name or password")
     token = _new_session(player)
     db.session.commit()
     return player, token

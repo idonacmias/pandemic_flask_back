@@ -120,6 +120,26 @@ class EmailTests(unittest.TestCase):
         app.test_client().post("/password/forgot", json={"name": "dj@home"})
         self.assertEqual([m["to"] for m in mailer.outbox], ["dj@example.com"])
 
+    def test_log_in_by_email(self):
+        def log_in(text, password):
+            r = app.test_client().post("/login", json={"name": text, "password": password})
+            return r.status_code, r.get_json().get("name") or r.get_json()["error"]
+
+        b = app.test_client()
+        b.post("/register", json={"name": "Noga", "password": "noga-secret", "email": "noga@example.com"})
+        status, error = log_in("noga@example.com", "noga-secret")          # not confirmed yet
+        self.assertEqual(status, 400)
+        self.assertIn("only after you confirm it", error)
+        b.post("/account/email/confirm", json={"code": code_in(mailer.outbox[-1], "confirm-email")})
+        self.assertEqual(log_in(" NOGA@Example.com ", "noga-secret"), (200, "Noga"))
+        self.assertEqual(log_in("noga", "noga-secret"), (200, "Noga"))
+        self.assertEqual(log_in("noga@example.com", "wrong-secret")[0], 400)
+
+        # an account named like that email: each password opens its own account
+        app.test_client().post("/register", json={"name": "noga@example.com", "password": "copycat-pass"})
+        self.assertEqual(log_in("noga@example.com", "noga-secret"), (200, "Noga"))
+        self.assertEqual(log_in("noga@example.com", "copycat-pass"), (200, "noga@example.com"))
+
     def test_brevo_request(self):
         """Brevo's API gets the email as JSON with the key in a header; its errors come back readable."""
         import io
