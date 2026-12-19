@@ -214,7 +214,16 @@ class GameStatsModel(db.Model):
     stats = db.Column(db.JSON, nullable=False)
 
 
-STATS_SETTINGS = ("multi_role", "unlimited_undo", "tutorial")     # the high scores have a list for each
+STATS_SETTINGS = ("multi_role", "unlimited_undo", "tutorial")
+
+# The high scores are ranked in brackets that never mix: with unlimited undo
+# one can try again until it works, whatever the other settings, so those
+# games only compete with each other.
+BRACKETS = {
+    "classic": lambda: (GameStatsModel.unlimited_undo.isnot(True), GameStatsModel.multi_role.isnot(True)),
+    "multi_role": lambda: (GameStatsModel.unlimited_undo.isnot(True), GameStatsModel.multi_role.is_(True)),
+    "unlimited_undo": lambda: (GameStatsModel.unlimited_undo.is_(True),),
+}
 
 
 class StatsMemberModel(db.Model):
@@ -805,6 +814,9 @@ def backfill_game_stats():
             record = db.session.get(GameRecordModel, row.lobby_id)
             if record is not None:
                 _copy_settings(row, record)
+            else:                                                # an old game: what its team tells
+                roles = [seat["role"] for seat in row.stats["players"]]
+                row.multi_role, row.unlimited_undo = len(set(roles)) < len(roles), False
         if row.stats.get("score_version") != SCORE_VERSION:      # scored with an older formula
             row.stats = rescore(dict(row.stats))
             row.score = row.stats["score"]
@@ -864,22 +876,21 @@ def can_watch(record, player_id):
     return record.status != "playing" and not (record.lobby or {}).get("private")
 
 
-def high_scores(difficulty=None, player_count=None, limit=20, viewer_id=None, settings=None):
-    """The best won games: highest score first, the earlier on a tie. All of
-    them, or the list of some settings ({"unlimited_undo": False, ...})."""
-    q = GameStatsModel.query.filter(GameStatsModel.status == "won", GameStatsModel.score.isnot(None))
+def high_scores(difficulty=None, player_count=None, limit=20, viewer_id=None, bracket="classic"):
+    """The best won games of a bracket: highest score first, the earlier on a tie."""
+    q = GameStatsModel.query.filter(GameStatsModel.status == "won", GameStatsModel.score.isnot(None),
+                                    *BRACKETS[bracket]())
     if difficulty:
         q = q.filter(GameStatsModel.difficulty == difficulty)
     if player_count:
         q = q.filter(GameStatsModel.player_count == player_count)
-    for name, value in (settings or {}).items():
-        q = q.filter(getattr(GameStatsModel, name).is_(value))
     rows = q.order_by(GameStatsModel.score.desc(), GameStatsModel.finished_at.asc()).limit(limit).all()
     return [{**_game_row(row, viewer_id), "rank": rank} for rank, row in enumerate(rows, start=1)]
 
 
 def player_profile(player_id, viewer_id=None, recent=20):
-    """A player's record: finished games, wins, their usual role, best score,
+    """A player's record: finished games, wins, their usual role, best score
+    (not with unlimited undo: see BRACKETS),
     totals of what they did, and their latest games. None if no such player."""
     player = db.session.get(PlayerModel, player_id)
     if player is None:
@@ -901,7 +912,7 @@ def player_profile(player_id, viewer_id=None, recent=20):
         d = by_difficulty.setdefault(str(stats_row.difficulty), {"played": 0, "won": 0})
         d["played"] += 1
         d["won"] += stats_row.status == "won"
-        if stats_row.score is not None and (best is None or stats_row.score > best["score"]):
+        if stats_row.score is not None and not stats_row.unlimited_undo and (best is None or stats_row.score > best["score"]):
             best = {"score": stats_row.score, "lobby_id": stats_row.lobby_id}
         if len(games) < recent:
             games.append({**_game_row(stats_row, viewer_id), "role": seat["role"] if seat else None})

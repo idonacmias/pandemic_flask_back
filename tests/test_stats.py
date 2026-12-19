@@ -235,8 +235,7 @@ class HighScoreAndProfileTests(unittest.TestCase):
                     lobby_id=gid, name=f"Room {gid}", private=private,
                     status="won", score=score, difficulty=difficulty, player_count=2,
                     turns=real_stats.turns, outbreaks=real_stats.outbreaks,
-                    multi_role=gid == "won-a", unlimited_undo=gid != "won-a",
-                    tutorial=None if gid == "won-c" else False,              # (None: not known)
+                    multi_role=False, unlimited_undo=False, tutorial=False,
                     finished_at=real_stats.finished_at, stats=stats))
                 store.db.session.flush()
                 store.db.session.add(store.StatsMemberModel(game_id=gid, player_id=cls.ann.id))
@@ -258,21 +257,31 @@ class HighScoreAndProfileTests(unittest.TestCase):
         self.assertEqual(len(self.dan.http.get("/highscores?limit=1").get_json()["games"]), 1)
         self.assertEqual(app.test_client().get("/highscores").status_code, 401)
 
-    def test_a_list_for_every_setting(self):
-        def scores(query):
-            games = self.dan.http.get(f"/highscores?{query}").get_json()["games"]
+    def test_brackets_never_mix(self):
+        def scores(query, bracket):
+            games = self.dan.http.get(f"/highscores?bracket={bracket}&{query}").get_json()["games"]
             self.assertEqual([g["rank"] for g in games], list(range(1, len(games) + 1)))     # ranked in its own list
             return [g["score"] for g in games]
-        self.assertEqual(scores(""), [900, 800, 700])
-        self.assertEqual(scores("unlimited_undo=1"), [900, 800])
-        self.assertEqual(scores("unlimited_undo=0"), [700])
-        self.assertEqual(scores("multi_role=1"), [700])
-        self.assertEqual(scores("multi_role=0&difficulty=6"), [900, 800])
-        self.assertEqual(scores("tutorial=0"), [900, 700])         # not known: in the full list only
-        self.assertEqual(scores("tutorial=1"), [])
-        self.assertEqual(scores("tutorial=x&multi_role=7"), [900, 800, 700])      # nonsense: ignored
-        first = self.dan.http.get("/highscores").get_json()["games"][0]
-        self.assertEqual((first["multi_role"], first["unlimited_undo"], first["tutorial"]), (False, True, False))
+        with app.app_context():
+            rows = {gid: store.db.session.get(store.GameStatsModel, gid) for gid in ("won-a", "won-b", "won-c")}
+            rows["won-a"].multi_role = True
+            rows["won-b"].multi_role = rows["won-b"].unlimited_undo = True       # both: still an undo game
+            store.db.session.commit()
+        try:
+            self.assertEqual(scores("", "classic"), [800])
+            self.assertEqual(scores("", "multi_role"), [700])
+            self.assertEqual(scores("", "unlimited_undo"), [900])
+            self.assertEqual(scores("difficulty=5", "unlimited_undo"), [])
+            self.assertEqual(self.dan.http.get("/highscores?bracket=all").status_code, 404)
+            me = self.ann.http.get("/player/me").get_json()
+            self.assertEqual(me["best"], {"score": 800, "lobby_id": "won-c"})          # not the undo game
+            self.assertEqual(me["won"], 3)
+        finally:
+            with app.app_context():
+                for gid in ("won-a", "won-b"):
+                    row = store.db.session.get(store.GameStatsModel, gid)
+                    row.multi_role = row.unlimited_undo = False
+                store.db.session.commit()
 
     def test_settings_saved_and_backfilled(self):
         with app.app_context():
@@ -286,6 +295,15 @@ class HighScoreAndProfileTests(unittest.TestCase):
             store.backfill_game_stats()
             self.assertEqual((row().multi_role, row().unlimited_undo, row().tutorial), (False, True, False))
             record.lobby, row().unlimited_undo = lobby, False
+            # its record is gone: the team tells if a role was there twice
+            team = [{"id": "x", "name": "X", "role": "Medic"}, {"id": "y", "name": "Y", "role": "Medic"}]
+            store.db.session.add(store.GameStatsModel(
+                lobby_id="gone", status="lost", stats={"status": "lost", "outbreaks": 8, "players": team}))
+            store.db.session.commit()
+            store.backfill_game_stats()
+            gone = store.db.session.get(store.GameStatsModel, "gone")
+            self.assertEqual((gone.multi_role, gone.unlimited_undo), (True, False))
+            store.db.session.delete(gone)
             store.db.session.commit()
 
     def test_profile(self):

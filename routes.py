@@ -306,19 +306,20 @@ def register_routes(app):
 
     @app.route("/highscores", methods=["GET"])
     def http_high_scores():
-        """The best won games. ?difficulty=4|5|6 &players=2|3|4
-        &multi_role=0|1 &unlimited_undo=0|1 &tutorial=0|1 &limit=1..100"""
+        """The best won games of a bracket (db.BRACKETS).
+        ?bracket=classic|multi_role|unlimited_undo &difficulty=4|5|6 &players=2|3|4 &limit=1..100"""
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
         def number(name, allowed):
             value = request.args.get(name, type=int)
             return value if value in allowed else None
-        settings = {name: bool(number(name, (0, 1))) for name in store.STATS_SETTINGS
-                    if number(name, (0, 1)) is not None}
+        bracket = request.args.get("bracket", "classic")
+        if bracket not in store.BRACKETS:
+            return jsonify({"error": "No such high-score list"}), 404
         limit = min(max(request.args.get("limit", default=20, type=int), 1), 100)
         return jsonify({"games": store.high_scores(number("difficulty", (4, 5, 6)), number("players", (2, 3, 4)),
-                                                   limit, viewer_id=player.id, settings=settings)})
+                                                   limit, viewer_id=player.id, bracket=bracket)})
 
     @app.route("/player/<string:player_id>", methods=["GET"])
     def http_profile(player_id):
