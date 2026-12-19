@@ -55,8 +55,8 @@ def can_undo(event, data, before, after, unlimited=False):
 
 def rules_commands():
     """Every command that plays the game (not: the setup, a seat changing hands)."""
-    from .game_actions import HANDLERS, SEAT_EVENTS
-    return HANDLERS.keys() - SEAT_EVENTS
+    from .game_actions import MOVES, SEAT_EVENTS
+    return MOVES.keys() - SEAT_EVENTS
 
 
 def _without_log(state):

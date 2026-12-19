@@ -49,8 +49,8 @@ Who is there (sent to the room as "presence", see server_state.presence_payload)
                             the same settings; the others get its id
 """
 import copy
-import traceback
 import uuid
+from dataclasses import dataclass
 
 from flask import request
 from flask_socketio import emit, join_room, leave_room
@@ -63,10 +63,17 @@ from server_state import (players, lobbies, active_games, undo_stacks, chat_hist
                           game_player_ids, why_not_see,
                           store_lobby, emit_lobbies)
 
-from .game_actions import HANDLERS, SEAT_EVENTS, known_fields, run_action
+from . import door
+from .forms import read, saved
+from .game_actions import MOVES, SEAT_EVENTS, read_move, run_action
 from .payload import clean
 from . import game_logic as rules
 from .game_logic import IllegalMove
+
+
+@dataclass
+class Door:
+    closed: bool = False
 
 
 def _error(msg):
@@ -108,7 +115,7 @@ def register_game_events(socketio):
             state = game["game_state"]
             try:
                 acting_id, _ = _acting_for(state, lobby_id, player, data)
-                payload = known_fields(name, data)
+                payload = saved(read_move(name, data))       # (played as it is saved)
             except IllegalMove as e:
                 _error(str(e))
                 return
@@ -125,7 +132,7 @@ def register_game_events(socketio):
             except Exception:        # a bug: the game goes back to how it was, nothing is recorded
                 game["game_state"] = before
                 _sync_player_objects(before)
-                traceback.print_exc()
+                door.report(f"move {name}")
                 _error("Something went wrong: that move was not made")
                 return
 
@@ -255,13 +262,12 @@ def register_game_events(socketio):
 
     @socketio.on("set_door")
     def set_door(data=None):
-        data = clean(data)
-        lobby_id = data.get("lobby_id")
+        wanted, lobby_id = read(Door, clean(data)), clean(data).get("lobby_id")
         player = _door_keeper(lobby_id)
         if player is None:
             return
         lobby = lobbies[lobby_id]
-        lobby.closed = bool(data.get("closed"))
+        lobby.closed = wanted.closed
         if lobby.closed:
             _send_out(lobby_id, set(watchers[lobby_id].values()) - set(game_player_ids(lobby_id)))
         _keep_door(lobby_id)
@@ -312,7 +318,7 @@ def register_game_events(socketio):
             return _error(str(e))
         except Exception:            # a bug: as in game_event
             game["game_state"] = before
-            traceback.print_exc()
+            door.report("move take_seat")
             return _error("Something went wrong: the seat was not taken")
         open_seats[lobby_id].remove(seat)
         lobby = lobbies.get(lobby_id)
@@ -398,8 +404,8 @@ def register_game_events(socketio):
             return
         emit("forecast_cards", {"cards": cards})
 
-    # ── Every game command (see lib/game_actions.HANDLERS) ───────────────────
-    for event_name in HANDLERS:
+    # ── Every game command (see lib/game_actions.MOVES) ───────────────────
+    for event_name in MOVES:
         if event_name not in SEAT_EVENTS:
             game_event(event_name)
 

@@ -45,7 +45,7 @@ from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
 from lobby_events import register_lobby_events, forget_absent_players
 from routes import register_routes
-from lib import capacity
+from lib import capacity, door
 from lib.locking import serialize_handlers
 from lib.serve_front import FrontAndApi
 from lib.game_events import register_game_events
@@ -83,6 +83,7 @@ def create_app():
     if os.environ.get("RENDER") and database_url().startswith("sqlite"):
         print("[db] WARNING: SQLite on Render: every restart wipes the games and accounts. Set DATABASE_URL.")
 
+    door.for_requests(app)
     register_routes(app)
     register_lobby_events(socketio)
     register_game_events(socketio)

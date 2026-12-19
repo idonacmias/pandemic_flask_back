@@ -157,6 +157,15 @@ private. Any of its players can throw a watcher out (`remove_watcher`, for good)
 or close the game to all watchers (`set_door`); private games start closed, and
 their players can open them. Who is out, and the door, survive a restart.
 
+**Messages from outside** are read into dataclasses (`lib/forms.py`): the moves in
+`lib/game_actions.py`, the rooms' in `lobby_events.py`, the accounts' in
+`routes.py`. A new field is one line in its class: it is then accepted, used and
+saved. Anything else in a message is left out, and what can't be right is
+refused. Errors aren't hidden in the code: they end in one place (`lib/door.py`),
+which puts things back, logs the error and tells the player something went
+wrong. `tests/test_junk.py` sends random junk and checks that nothing crashes or
+is saved.
+
 After a restart the unfinished games, the lobbies still waiting for players
 (table `waiting_lobbies`) and the undo history (rebuilt from the event log)
 all come back.

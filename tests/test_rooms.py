@@ -370,10 +370,10 @@ class TableTests(unittest.TestCase):
         player.emit("move_player", lobby_id=room, city=["not", "a", "city"])
         self.assertIn("expected text", player.received("game_error")[0]["msg"])
 
-        def half_done(s, p, d):                 # a rules bug halfway through a move
+        def half_done(self, s, p):              # a rules bug halfway through a move
             s["outbreaks"] = 7
             raise KeyError("oops")
-        with mock.patch.dict(game_actions.HANDLERS, {"treat_disease": half_done}):
+        with mock.patch.object(game_actions.TreatDisease, "play", half_done):
             player.emit("treat_disease", lobby_id=room)
         self.assertIn("Something went wrong", player.received("game_error")[0]["msg"])
         self.assertEqual(state(room), before)                       # nothing changed

@@ -4,11 +4,13 @@ message. (Game commands: lib/game_events.py.)"""
 import time
 import uuid
 from collections import defaultdict, deque
+from dataclasses import dataclass
 
 from flask import current_app, request
 from flask_socketio import emit, join_room, leave_room
 
 from classes import Player, Lobby
+from lib.forms import free_text, read
 from lib.game_logic import ROLES
 from lib.locking import STATE_LOCK
 from lib.payload import clean
@@ -28,16 +30,35 @@ LEAVE_GRACE = 15                          # seconds: a closed connection back by
 RESTART_GRACE = 120                       # the same, after the server restarted
 
 
+@dataclass
+class NewRoom:
+    name: str | None = free_text()
+    difficulty: int | None = None
+    max_player: int | None = None
+    multi_role: bool = False
+    private: bool = False
+    tutorial: bool = False
+    unlimited_undo: bool = False
+
+
+@dataclass
+class ChooseRole:
+    role: str | None = None             # nothing: random
+
+
+@dataclass
+class SetReady:
+    ready: bool = False
+
+
+@dataclass
+class ChatMessage:
+    text: str | None = free_text(longest=None)
+
+
 def _data(data):
     """A handler's payload as a dict (a client may send nothing, or junk)."""
     return clean(data)
-
-
-def _as_int(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _chat_error(msg):
@@ -99,18 +120,13 @@ def register_lobby_events(socketio):
 
     @socketio.on("create_lobby")
     def on_create_lobby(data=None):
-        data = _data(data)
+        wanted = read(NewRoom, _data(data))
         admin_player = players.get(request.sid)
         if not admin_player:
             emit("error", {"msg": "Not logged in"})
             return
 
-        lobby_name = str(data.get("name") or "").strip()
-        lobby_diff = _as_int(data.get("difficulty"))
-        lobby_max_player = _as_int(data.get("max_player"))
-        lobby_multi_role = bool(data.get("multi_role"))
-        lobby_private = bool(data.get("private"))
-        lobby_tutorial = bool(data.get("tutorial"))
+        lobby_name = (wanted.name or "").strip()
 
         if not lobby_name:
             emit("error", {"msg": "Lobby name required"})
@@ -118,10 +134,10 @@ def register_lobby_events(socketio):
         if len(lobby_name) > LOBBY_NAME_MAX:
             emit("error", {"msg": f"Lobby name: at most {LOBBY_NAME_MAX} characters"})
             return
-        if lobby_diff not in EPIDEMIC_CHOICES:
+        if wanted.difficulty not in EPIDEMIC_CHOICES:
             emit("error", {"msg": "Epidemic cards: 4, 5 or 6"})
             return
-        if lobby_max_player not in PLAYER_COUNTS:
+        if wanted.max_player not in PLAYER_COUNTS:
             emit("error", {"msg": "Players: 2 to 4"})
             return
 
@@ -132,12 +148,12 @@ def register_lobby_events(socketio):
             admin_player.player_id,
             admin_player.name,
             [],
-            lobby_diff,
-            lobby_max_player,
-            lobby_multi_role,
-            private=lobby_private,
-            tutorial=lobby_tutorial,
-            unlimited_undo=bool(data.get("unlimited_undo")),
+            wanted.difficulty,
+            wanted.max_player,
+            wanted.multi_role,
+            private=wanted.private,
+            tutorial=wanted.tutorial,
+            unlimited_undo=wanted.unlimited_undo,
         )
         lobbies[lobby_id] = lobby
         store_lobby(lobby_id)
@@ -207,7 +223,7 @@ def register_lobby_events(socketio):
         Without the lobby's multi_role option two players can't share a role."""
         player = players.get(request.sid)
         lobby_id = data.get("lobby_id")
-        role = data.get("role") or ""
+        role = read(ChooseRole, data).role or ""
         if not player or lobby_id not in lobbies:
             emit("game_error", {"msg": "Invalid lobby or user"})
             return
@@ -237,14 +253,15 @@ def register_lobby_events(socketio):
         """{lobby_id, ready}: a member (not the creator) is ready to start."""
         player = players.get(request.sid)
         data = _data(data)
+        ready = read(SetReady, data).ready
         lobby = lobbies.get(data.get("lobby_id"))
         if not player or lobby is None or lobby.lobby_id in active_games:
             return
         if player.player_id not in lobby.members or player.player_id == lobby.creator_id:
             return
-        if data.get("ready") and player.player_id not in lobby.ready:
+        if ready and player.player_id not in lobby.ready:
             lobby.ready.append(player.player_id)
-        elif not data.get("ready") and player.player_id in lobby.ready:
+        elif not ready and player.player_id in lobby.ready:
             lobby.ready.remove(player.player_id)
         store_lobby(lobby.lobby_id)
         socketio.emit("room_state", room_payload(lobby.lobby_id), to=lobby.lobby_id)
@@ -280,7 +297,7 @@ def register_lobby_events(socketio):
         data = _data(data)
         player = players.get(request.sid)
         lobby_id = data.get("lobby_id")
-        message_text = str(data.get("text") or "").strip()
+        message_text = (read(ChatMessage, data).text or "").strip()
         if not player or lobby_id not in lobbies or not message_text:
             return
         watching = lobby_id in active_games and request.sid in watchers[lobby_id]

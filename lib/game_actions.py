@@ -1,109 +1,174 @@
-"""The game commands: socket event name -> rule call.
+"""The game commands: each is a dataclass with the fields it needs and the
+rule it plays (MOVES: socket event name -> class).
 
 Shared by the socket layer (live games) and the event checker (replaying
-recorded games), so both run exactly the same code for a command.
-Each handler takes (state, player_id, data) where data is the event payload.
-"""
+recorded games), so both run exactly the same code for a command. What is
+saved of a command is its fields (lib/forms.py): a new field needs only its
+line in the class. Give it a default: the games saved before don't have it."""
+from dataclasses import dataclass
+
 from . import game_logic as rules
+from .forms import BadForm, free_text, read
 
 
-def _text(data, key):
-    """A text field of the payload, or None (a client may send anything:
-    a list where a city name belongs is refused like an unknown city)."""
-    value = data.get(key)
-    if value is None or value == "":
-        return None
-    if not isinstance(value, str):
-        raise rules.IllegalMove(f"{key}: expected text")
-    return value
+# ── The 8 actions (current player, 4 per turn) + the Dispatcher's answer ────
+
+@dataclass
+class MovePlayer:
+    city: str | None = None
+    move_type: str | None = None
+    pawn_id: str | None = None          # Dispatcher
+    card: str | None = None             # Operations Expert
+
+    def play(self, state, player_id):
+        rules.move_player(state, player_id, self.city, move_type=self.move_type,
+                          pawn_id=self.pawn_id, card_name=self.card)
 
 
-def _texts(data, key):
-    """A list of text fields, or None."""
-    value = data.get(key)
-    if not value:
-        return None
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise rules.IllegalMove(f"{key}: expected a list of names")
-    return value
+@dataclass
+class BuildResearchStation:
+    remove_city: str | None = None      # when all 6 are built
+
+    def play(self, state, player_id):
+        rules.build_research_station(state, player_id, self.remove_city)
 
 
-def _move_player(state, player_id, data):
-    rules.move_player(state, player_id, _text(data, "city"),
-                      move_type=_text(data, "move_type"),
-                      pawn_id=_text(data, "pawn_id"),
-                      card_name=_text(data, "card"))
+@dataclass
+class TreatDisease:
+    color: str | None = None
+
+    def play(self, state, player_id):
+        rules.treat_disease(state, player_id, self.color)
 
 
-def _play_event(state, player_id, data):
-    rules.play_event(state, player_id, _text(data, "card"),
-                     target_city=_text(data, "city"),
-                     pawn_id=_text(data, "pawn_id"),
-                     infection_card=_text(data, "infection_card"),
-                     order=_texts(data, "order"),
-                     remove_city=_text(data, "remove_city"))
+@dataclass
+class ShareKnowledge:
+    player_id: str | None = None
+    card: str | None = None
+    direction: str | None = None        # give (the default) | take
+
+    def play(self, state, player_id):
+        rules.share_knowledge(state, player_id, self.player_id, self.card, self.direction or "give")
 
 
-HANDLERS = {
-    # the 8 actions (current player, 4 per turn) + the Dispatcher's answer
-    "move_player": _move_player,
-    "build_research_station": lambda s, p, d: rules.build_research_station(s, p, _text(d, "remove_city")),
-    "treat_disease": lambda s, p, d: rules.treat_disease(s, p, _text(d, "color")),
-    "share_knowledge": lambda s, p, d: rules.share_knowledge(s, p, _text(d, "player_id"), _text(d, "card"),
-                                                             _text(d, "direction") or "give"),
-    "discover_cure": lambda s, p, d: rules.discover_cure(s, p, _text(d, "color"), _texts(d, "cards")),
-    "answer_request": lambda s, p, d: rules.answer_request(s, p, bool(d.get("accept"))),
-    "take_event": lambda s, p, d: rules.take_event(s, p, _text(d, "card")),
-    "pass_turn": lambda s, p, d: rules.pass_turn(s, p),
-    # end of turn, hand limit, events
-    "continue_drawing": lambda s, p, d: rules.continue_drawing(s, p),
-    "infect_cities": lambda s, p, d: rules.infect_cities(s, p),
-    "discard_card": lambda s, p, d: rules.discard_card(s, p, _text(d, "card")),
-    "play_event": _play_event,
-    "arrange_forecast": lambda s, p, d: rules.arrange_forecast(s, p, _texts(d, "order")),
-    # not an action: someone new takes the seat of a player who left
-    # (sent by the newcomer, so not registered like the others: see game_events)
-    "take_seat": lambda s, p, d: rules.take_seat(s, p, _text(d, "seat"), _text(d, "name") or "?"),
+@dataclass
+class DiscoverCure:
+    color: str | None = None
+    cards: list[str] | None = None
+
+    def play(self, state, player_id):
+        rules.discover_cure(state, player_id, self.color, self.cards)
+
+
+@dataclass
+class AnswerRequest:
+    accept: bool = False
+
+    def play(self, state, player_id):
+        rules.answer_request(state, player_id, self.accept)
+
+
+@dataclass
+class TakeEvent:
+    card: str | None = None
+
+    def play(self, state, player_id):
+        rules.take_event(state, player_id, self.card)
+
+
+@dataclass
+class PassTurn:
+    def play(self, state, player_id):
+        rules.pass_turn(state, player_id)
+
+
+# ── End of turn, hand limit, events ─────────────────────────────────────────
+
+@dataclass
+class ContinueDrawing:
+    def play(self, state, player_id):
+        rules.continue_drawing(state, player_id)
+
+
+@dataclass
+class InfectCities:
+    def play(self, state, player_id):
+        rules.infect_cities(state, player_id)
+
+
+@dataclass
+class DiscardCard:
+    card: str | None = None
+
+    def play(self, state, player_id):
+        rules.discard_card(state, player_id, self.card)
+
+
+@dataclass
+class PlayEvent:
+    card: str | None = None
+    city: str | None = None
+    pawn_id: str | None = None
+    infection_card: str | None = None
+    order: list[str] | None = None      # (Forecast, in games saved before arrange_forecast)
+    remove_city: str | None = None
+
+    def play(self, state, player_id):
+        rules.play_event(state, player_id, self.card, target_city=self.city, pawn_id=self.pawn_id,
+                         infection_card=self.infection_card, order=self.order, remove_city=self.remove_city)
+
+
+@dataclass
+class ArrangeForecast:
+    order: list[str] | None = None
+
+    def play(self, state, player_id):
+        rules.arrange_forecast(state, player_id, self.order)
+
+
+@dataclass
+class TakeSeat:
+    """Not an action: someone new takes the seat of a player who left. (Made
+    by the server for the newcomer, so not registered like the others: see
+    game_events.)"""
+    seat: str | None = None
+    name: str | None = free_text()
+
+    def play(self, state, player_id):
+        rules.take_seat(state, player_id, self.seat, self.name or "?")
+
+
+MOVES = {
+    "move_player": MovePlayer,
+    "build_research_station": BuildResearchStation,
+    "treat_disease": TreatDisease,
+    "share_knowledge": ShareKnowledge,
+    "discover_cure": DiscoverCure,
+    "answer_request": AnswerRequest,
+    "take_event": TakeEvent,
+    "pass_turn": PassTurn,
+    "continue_drawing": ContinueDrawing,
+    "infect_cities": InfectCities,
+    "discard_card": DiscardCard,
+    "play_event": PlayEvent,
+    "arrange_forecast": ArrangeForecast,
+    "take_seat": TakeSeat,
 }
 
 SEAT_EVENTS = {"take_seat"}
 
-# The fields each command reads: only these are saved with it (known_fields).
-# A new field in a handler above must be added here too (a test checks it).
-FIELDS = {
-    "move_player": ("city", "move_type", "pawn_id", "card"),
-    "build_research_station": ("remove_city",),
-    "treat_disease": ("color",),
-    "share_knowledge": ("player_id", "card", "direction"),
-    "discover_cure": ("color", "cards"),
-    "answer_request": ("accept",),
-    "take_event": ("card",),
-    "discard_card": ("card",),
-    "play_event": ("card", "city", "pawn_id", "infection_card", "order", "remove_city"),
-    "arrange_forecast": ("order",),
-}
-TEXT_MAX = 100        # characters: a name or an id (the longest, an id, has 36)
-LIST_MAX = 20         # names in a list (a hand, the Forecast cards)
 
-
-def known_fields(event, data):
-    """What a client sent with a command, without anything the command doesn't
-    read: it is saved for good, so nobody may hide junk in it. Text that is too
-    long to be a name, or can't be one, is refused (IllegalMove)."""
-    known = {k: data[k] for k in FIELDS.get(event, ()) if k in data}
-    if "accept" in known:
-        known["accept"] = bool(known["accept"])
-    for value in known.values():
-        texts = value if isinstance(value, list) else [value]
-        if len(texts) > LIST_MAX or any(isinstance(x, str) and (len(x) > TEXT_MAX or not x.isprintable()) for x in texts):
-            raise rules.IllegalMove("That is too much text")
-    return known
+def read_move(event, data):
+    """The command a client sent, or a recorded one (IllegalMove if it can't be)."""
+    try:
+        return read(MOVES[event], data)
+    except BadForm as e:
+        raise rules.IllegalMove(str(e)) from None
 
 
 def run_action(state, event, player_id, data):
     """Run one command. Returns False if `event` is not a command."""
-    handler = HANDLERS.get(event)
-    if handler is None:
+    if event not in MOVES:
         return False
-    handler(state, player_id, data)
+    read_move(event, data).play(state, player_id)
     return True

@@ -7,6 +7,7 @@ database on that server, made for it (an older one of that name is dropped):
 """
 import os
 
+os.environ["CRASH_LOUDLY"] = "1"          # a bug in a handler fails the test (lib/door.py)
 POSTGRES = os.environ.get("TEST_POSTGRES", "")
 
 

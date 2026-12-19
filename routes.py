@@ -2,12 +2,14 @@
 import os
 import secrets
 import time
+from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
 from flask import jsonify, redirect, request
 
 import db as store
 from lib import account_mail, capacity, google_login
+from lib.forms import free_text, read
 from games import get_game, public_game
 from lib.locking import STATE_LOCK, locked
 from replay import replay_response
@@ -42,6 +44,17 @@ class FailureLimit:
         return len(self._recent(key)) >= self.tries
 
 
+@dataclass
+class AccountForm:
+    """The forms about accounts: each route uses the fields it needs."""
+    name: str | None = free_text()
+    password: str | None = free_text()
+    email: str | None = free_text()
+    old: str | None = free_text()           # the password now, to change it
+    new: str | None = free_text()
+    code: str | None = free_text()          # of a link in an email
+    lang: str | None = None
+
 
 login_limit = FailureLimit()
 reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address and per account name
@@ -57,14 +70,15 @@ def register_routes(app):
         return response
 
     def _body():
-        return request.get_json(silent=True) or {}
+        sent = request.get_json(silent=True)
+        return read(AccountForm, {} if sent is None else sent)
 
     @app.route("/login", methods=["POST"])
     def http_login():
         """{name, password}: log in to an account (name: its name or confirmed
         email). {name} alone: play as a guest."""
         body = _body()
-        name, password = str(body.get("name") or ""), body.get("password")
+        name, password = body.name or "", body.password
         token = request.cookies.get(store.SESSION_COOKIE)
         try:
             if password is None:
@@ -73,7 +87,7 @@ def register_routes(app):
             if login_limit.blocked(key):
                 return jsonify({"error": "Too many tries: wait a few minutes"}), 429
             try:
-                return _logged_in(*store.account_login(name, str(password)))
+                return _logged_in(*store.account_login(name, password))
             except store.AccountError:
                 login_limit.failed(key)
                 raise
@@ -85,18 +99,18 @@ def register_routes(app):
         """{name, password, email?, lang?}: a new account (a guest in this
         browser becomes it). With an email: a confirmation link goes there."""
         body = _body()
-        email = str(body.get("email") or "").strip()
+        email = (body.email or "").strip()
         counted = account_mail.limit.take(email, request.remote_addr) if email else None
         if email and counted is None:
             return jsonify({"error": account_mail.TOO_MANY}), 429
         try:
             if email:                                   # check it before making the account
                 store.ask_to_confirm_email_check(email)
-            player, token = store.create_account(str(body.get("name") or ""), str(body.get("password") or ""),
+            player, token = store.create_account(body.name or "", body.password or "",
                                                  request.cookies.get(store.SESSION_COOKIE))
             if email:
                 email, code = store.ask_to_confirm_email(player, email)
-                account_mail.send_confirm(email, code, body.get("lang"))
+                account_mail.send_confirm(email, code, body.lang)
         except store.AccountError as e:
             account_mail.limit.give_back(counted)       # (nothing was sent)
             return jsonify({"error": str(e)}), 400
@@ -114,7 +128,7 @@ def register_routes(app):
             return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
         try:
-            store.change_password(player, body.get("old"), body.get("new"))
+            store.change_password(player, body.old, body.new)
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True})
@@ -174,7 +188,7 @@ def register_routes(app):
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
         try:
-            return jsonify({"code": store.ask_to_connect_google(player, str(_body().get("password") or ""))})
+            return jsonify({"code": store.ask_to_connect_google(player, _body().password or "")})
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
 
@@ -227,23 +241,23 @@ def register_routes(app):
         if not _owner_checked(player):
             return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
-        email = str(body.get("email") or "").strip()
+        email = (body.email or "").strip()
         counted = account_mail.limit.take(email, request.remote_addr)
         if counted is None:
             return jsonify({"error": account_mail.TOO_MANY}), 429
         try:
-            email, code = store.ask_to_confirm_email(player, email, str(body.get("password") or ""))
+            email, code = store.ask_to_confirm_email(player, email, body.password or "")
         except store.AccountError as e:
             account_mail.limit.give_back(counted)
             return jsonify({"error": str(e)}), 400
-        account_mail.send_confirm(email, code, body.get("lang"))
+        account_mail.send_confirm(email, code, body.lang)
         return jsonify({"sent_to": email})
 
     @app.route("/account/email/confirm", methods=["POST"])
     def http_confirm_email():
         """{code}: the link of the confirmation email (no login needed)."""
         try:
-            player = store.confirm_email(str(_body().get("code") or ""))
+            player = store.confirm_email(_body().code or "")
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"name": player.name, "email": player.email})
@@ -254,7 +268,7 @@ def register_routes(app):
         email, a reset link goes there. The answer is the same either way (it
         doesn't tell who has an account)."""
         body = _body()
-        text = str(body.get("name") or "")
+        text = body.name or ""
         address, key = capacity.same_home(request.remote_addr), ("reset", store.name_key(text))
         if not (reset_limit.blocked(address) or reset_limit.blocked(key)):
             reset_limit.failed(address)                  # counts every request
@@ -262,7 +276,7 @@ def register_routes(app):
             player, code = store.ask_to_reset(
                 text, lambda email: account_mail.limit.take(email, request.remote_addr) is not None)
             if player is not None:
-                account_mail.send_reset(player, code, body.get("lang"))
+                account_mail.send_reset(player, code, body.lang)
         return jsonify({"ok": True})
 
     @app.route("/password/reset", methods=["POST"])
@@ -271,7 +285,7 @@ def register_routes(app):
         device, then logs this browser in."""
         body = _body()
         try:
-            return _logged_in(*store.reset_password(str(body.get("code") or ""), str(body.get("password") or "")))
+            return _logged_in(*store.reset_password(body.code or "", body.password or ""))
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
 

@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from typing import get_type_hints
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/test.db"
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from app import app                        # noqa: E402  (after DATABASE_URL)
 import db as store                         # noqa: E402
 from lib import game_actions               # noqa: E402
-from lib.game_logic import IllegalMove     # noqa: E402
+from lib.forms import saved as saved_fields  # noqa: E402
 from tests.test_rooms import Client, current, started_game, state  # noqa: E402
 from tools.verify_games import verify_record  # noqa: E402
 
@@ -40,7 +41,7 @@ class RecordedMovesTest(unittest.TestCase):
         self.assertEqual(current(self.room)["city"], self.next_city)            # the move itself works
         self.assertEqual(saved(self.room), [("move_player", {"city": self.next_city})])
         with app.app_context():
-            self.assertTrue(verify_record(store.db.session.get(store.GameRecordModel, self.room))[0])
+            self.assertEqual(verify_record(store.db.session.get(store.GameRecordModel, self.room))[1], [])
 
     def test_long_or_broken_text_in_a_real_field_is_refused(self):
         for field in ("card", "pawn_id", "move_type"):                          # (a drive doesn't need them)
@@ -52,27 +53,12 @@ class RecordedMovesTest(unittest.TestCase):
         self.assertEqual(saved(self.room), [])
         self.assertEqual(current(self.room)["city"], "Atlanta")
 
-    def test_yes_or_no_is_saved_as_just_that(self):
-        self.assertEqual(game_actions.known_fields("answer_request", {"accept": ["x"] * 9000}), {"accept": True})
-
-    def test_every_field_a_command_reads_is_known(self):
-        class Reads(dict):
-            def __init__(self):
-                super().__init__()
-                self.keys_read = set()
-
-            def get(self, key, default=None):
-                self.keys_read.add(key)
-                return default
-        for event, handler in game_actions.HANDLERS.items():
-            if event in game_actions.SEAT_EVENTS:                               # (the server makes its data)
-                continue
-            data = Reads()
-            try:
-                handler(state(self.room), self.ann.id, data)
-            except IllegalMove:
-                pass
-            self.assertEqual(data.keys_read, set(game_actions.FIELDS.get(event, ())), event)
+    def test_every_field_of_every_move_is_saved(self):
+        """Whatever the dataclass has: a new field needs nothing here."""
+        kinds = {str | None: "Tokyo", bool: True, int | None: 4, list[str] | None: ["Tokyo", "Lima"]}
+        for event, move in game_actions.MOVES.items():
+            sent = {name: kinds[kind] for name, kind in get_type_hints(move).items()}
+            self.assertEqual(saved_fields(game_actions.read_move(event, {**sent, "junk": "x"})), sent, event)
 
 
 if __name__ == "__main__":

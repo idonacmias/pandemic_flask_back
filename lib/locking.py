@@ -18,7 +18,8 @@ STATE_LOCK = threading.RLock()
 
 def serialize_handlers(socketio):
     """Make every handler registered with socketio.on(...) from now on run
-    under STATE_LOCK. Call it before registering the handlers."""
+    under STATE_LOCK, through lib/door.py (what happens when it fails). Call it before registering the handlers."""
+    from lib import door             # (it needs the state, which needs this module's users)
     original_on = socketio.on
 
     def on(message, namespace=None):
@@ -28,7 +29,7 @@ def serialize_handlers(socketio):
             @functools.wraps(handler)
             def locked(*args, **kwargs):
                 with STATE_LOCK:
-                    return handler(*args, **kwargs)
+                    return door.through(message, handler, *args, **kwargs)
             register(locked)
             return handler
         return decorator

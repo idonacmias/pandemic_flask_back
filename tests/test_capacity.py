@@ -12,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/test.db"
@@ -169,7 +170,7 @@ class RealServerTest(unittest.TestCase):
         for ws in self.open:
             try:
                 ws.close()
-            except simple_websocket.ConnectionClosed:
+            except (simple_websocket.ConnectionClosed, OSError):      # (closed already)
                 pass
         capacity.places.__init__()
 
@@ -196,10 +197,29 @@ class RealServerTest(unittest.TestCase):
         except (simple_websocket.ConnectionError, simple_websocket.ConnectionClosed):
             return False
         self.open.append(ws)
-        try:
-            return ws if (ws.receive(timeout=5) or "").startswith("0") else False
-        except simple_websocket.ConnectionClosed:
-            return False
+        return ws
+
+    def enter(self, cookie):
+        """Connect and say hello, as the page does: the server knows the player."""
+        ws = self.connect(cookie)
+        ws.send("40")
+        for _ in range(20):
+            if (ws.receive(timeout=2) or "").startswith("40"):
+                return ws
+        self.fail("the server didn't answer")
+
+    def test_closing_someone_who_is_just_leaving_never_waits(self):
+        """Their last messages will never be sent: nobody may wait for that."""
+        capacity.places.__init__(max_players=1, keep=0, idle_after=0, answer_in=0)
+        self.enter(self.guest("Ann"))
+        self.assertFalse(self.connect(self.guest("Bob")))
+        connection = next(iter(capacity.places._connections))
+        socket = socketio.server.eio.sockets[connection]
+        socket.queue.put("never sent")
+        with mock.patch.object(socket.queue, "join", side_effect=AssertionError("waits")):
+            capacity.free_idle_places(socketio, capacity.places)
+            capacity.free_idle_places(socketio, capacity.places)
+        self.assertTrue(socket.closed or socket.closing)
 
     def test_no_login_no_connection(self):
         self.assertFalse(self.connect())
@@ -227,9 +247,7 @@ class RealServerTest(unittest.TestCase):
     def test_someone_away_is_asked_and_makes_room(self):
         capacity.places.__init__(max_players=1, keep=0, idle_after=0, answer_in=0)
         ann, bob = self.guest("Ann"), self.guest("Bob")
-        ws = self.connect(ann)
-        ws.send("40")
-        ws.receive(timeout=5)
+        ws = self.enter(ann)
         self.assertFalse(self.connect(bob))
         capacity.free_idle_places(socketio, capacity.places)          # asked
         capacity.free_idle_places(socketio, capacity.places)          # no answer
@@ -246,8 +264,7 @@ class RealServerTest(unittest.TestCase):
         self.assertEqual((status, answer), (413, {"error": "That is too much text"}))
 
     def test_a_large_live_message_ends_the_connection(self):
-        ws = self.connect(self.guest("Ann"))
-        ws.send("40")
+        ws = self.enter(self.guest("Ann"))
         with self.assertRaises(simple_websocket.ConnectionClosed):
             ws.send('42["send_message",{"text":"' + "x" * 100_000 + '"}]')
             for _ in range(20):

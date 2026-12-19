@@ -217,7 +217,9 @@ def free_idle_places(socketio, places):
     if gone:
         socketio.sleep(1)                # (the page reads it and leaves; a sleeping one is closed here)
         for connection in gone:
-            server.eio.disconnect(connection)
+            socket = server.eio.sockets.get(connection)
+            if socket is not None:       # (wait=False: if it is closing right now, nobody sends its
+                socket.close(wait=False) # last messages any more, and waiting for that never ends)
 
 
 def look_around_often(socketio, places):
