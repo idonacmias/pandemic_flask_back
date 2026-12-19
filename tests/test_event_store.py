@@ -1,7 +1,9 @@
 """Event sourcing tests. Run from back/:  python -m unittest discover tests"""
 import copy
+import functools
 import json
 import os
+import pickle
 import random
 import unittest
 from unittest import mock
@@ -51,7 +53,17 @@ def random_command(state, rng):
 
 
 def record_random_game(seed, max_events=400):
-    """Play a random game, recording it the way the server does."""
+    """Play a random game, recording it the way the server does. (Each is
+    played once; every caller gets a copy of its own.)"""
+    return pickle.loads(_played(seed, max_events))
+
+
+@functools.lru_cache(maxsize=None)
+def _played(seed, max_events):
+    return pickle.dumps(_play(seed, max_events))
+
+
+def _play(seed, max_events):
     rng = random.Random(seed)
     n = rng.choice([2, 3, 4])
     players = [{"id": f"p{i}", "name": f"P{i}", "role": rng.choice([None] + list(g.ROLES))} for i in range(n)]
@@ -113,7 +125,7 @@ class DiffPatchTests(unittest.TestCase):
 class DeterminismTests(unittest.TestCase):
     def test_same_seed_same_game(self):
         a, _ = record_random_game(7)
-        b, _ = record_random_game(7)
+        b, _ = _play(7, 400)                     # (played again, not remembered)
         self.assertEqual([e["state_hash"] for e in a], [e["state_hash"] for e in b])
 
     def test_epidemic_shuffle_follows_seed(self):

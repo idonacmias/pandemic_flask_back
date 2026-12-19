@@ -53,6 +53,47 @@ class RecordedMovesTest(unittest.TestCase):
         self.assertEqual(saved(self.room), [])
         self.assertEqual(current(self.room)["city"], "Atlanta")
 
+    def test_a_field_the_move_does_not_need_is_not_saved(self):
+        state(self.room)["research_stations_left"] = 5
+        here = state(self.room)["discard_infection_cards"][0]["name"]
+        for event, needs in (
+                ("move_player", {"city": self.next_city}),
+                ("build_research_station", {}),
+                ("play_event", {"card": "Airlift", "city": "Lima", "pawn_id": self.ann.id}),
+                ("play_event", {"card": "Government Grant", "city": "Tokyo"}),
+                ("play_event", {"card": "Resilient Population", "infection_card": here}),
+                ("play_event", {"card": "One Quiet Night"}),
+                ("play_event", {"card": "Forecast"})):
+            player = current(self.room)
+            player["role"] = "Operations Expert"                                # (builds without a card)
+            if event == "play_event":
+                player["hand"] = [{"name": needs["card"], "type": "event", "color": None}]
+            others = set(get_type_hints(game_actions.MOVES[event])) - {"move_type", "USES"} - set(needs)
+            if needs.get("card") == "Airlift" or event == "move_player":
+                others -= {"pawn_id"}                                           # (whom to move: checked by the rules)
+            elif needs.get("card") == "Forecast":
+                others -= {"order"}
+            self.ann.emit(event, lobby_id=self.room, **needs,
+                          **{name: ["JUNK"] if name == "order" else "JUNK" for name in others})
+            self.assertEqual(self.ann.received("game_error"), [], event)
+            self.assertEqual(saved(self.room)[-1], (event, needs))
+
+    def test_a_field_the_move_needs_is_kept(self):
+        """The same fields, when they do count."""
+        player, game = current(self.room), state(self.room)
+        player["role"], game["research_stations_left"] = "Operations Expert", 0
+        player["hand"] = [{"name": "Lima", "type": "city", "color": "Yellow"}]
+        fly = {"city": "Tokyo", "move_type": "operations_flight", "card": "Lima"}
+        self.ann.emit("move_player", lobby_id=self.room, **fly)
+        self.ann.emit("build_research_station", lobby_id=self.room, remove_city="Atlanta")
+        game["research_stations_left"] = 0
+        current(self.room)["hand"].append({"name": "Government Grant", "type": "event", "color": None})
+        grant = {"card": "Government Grant", "city": "Paris", "remove_city": "Tokyo"}
+        self.ann.emit("play_event", lobby_id=self.room, **grant)
+        self.assertEqual(self.ann.received("game_error"), [])
+        self.assertEqual(saved(self.room), [("move_player", fly), ("build_research_station", {"remove_city": "Atlanta"}),
+                                            ("play_event", grant)])
+
     def test_every_field_of_every_move_is_saved(self):
         """Whatever the dataclass has: a new field needs nothing here."""
         kinds = {str | None: "Tokyo", bool: True, int | None: 4, list[str] | None: ["Tokyo", "Lima"]}

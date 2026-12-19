@@ -8,6 +8,7 @@ and at the end 4. the server still works.
 
 Run from back/:  python -m unittest tests.test_junk
 """
+import hashlib
 import json
 import os
 import random
@@ -32,11 +33,8 @@ import lobby_events                        # noqa: E402
 import routes                              # noqa: E402
 import server_state                        # noqa: E402
 from lib import door, forms                # noqa: E402
-from lib.game_actions import MOVES         # noqa: E402
 
-EVENTS = [*(e for e in MOVES if e != "take_seat"), "take_seat", "undo", "forecast_peek", "join_game", "leave_game",
-          "open_seat", "close_seat", "remove_watcher", "set_door", "rematch", "start_game", "login", "create_lobby",
-          "join_lobby", "leave_lobby", "choose_role", "set_ready", "kick_player", "send_message", "active"]
+EVENTS = sorted(set(socketio.server.handlers["/"]) - {"connect", "disconnect"})      # (new ones too)
 FORMS = ["/login", "/register", "/account/password", "/account/email", "/account/email/confirm", "/account/google",
          "/password/forgot", "/password/reset"]
 FREE = ("name", "email", "text")                       # what people type: may be saved, but short and whole
@@ -117,21 +115,27 @@ class JunkTest(unittest.TestCase):
         self.assertNotIn("\\x00", text)
         self.assertNotIn("\\ud800", text)
 
-    def test_junk_live_messages(self):
-        ann, bob = Client("Ann"), Client("Bob")
+    def new_game(self, ann, bob):
         ann.send("create_lobby", {"name": "Game", "difficulty": 4, "max_player": 4})
         room = list(server_state.lobbies)[-1]
         for c in (ann, bob):
             c.send("join_lobby", {"lobby_id": room})
         bob.send("set_ready", {"lobby_id": room, "ready": True})
-        ann.send("start_game", {"lobby_id": room})
-        for c in (ann, bob):
-            c.send("join_game", {"lobby_id": room})
-        refused = 0
+        with mock.patch("games.random.randrange", return_value=self.random.randrange(1000)):     # the shuffle
+            ann.send("start_game", {"lobby_id": room})
+        return room
+
+    def test_junk_live_messages(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        self.junk_in_a_waiting_room()                                    # (first: the database is small)
+        rooms, refused, happened = [], 0, []
         for i in range(1000):
+            if not rooms or server_state.active_games[rooms[-1]]["game_state"]["status"] != "playing":
+                rooms.append(self.new_game(ann, bob))                    # (the last one was lost)
+            room = rooms[-1]
             state = server_state.active_games[room]["game_state"]
             here = state["cities"][state["players"][state["current_player"]]["city"]]
-            good = {"lobby_id": [room] * 8 + list(server_state.lobbies), "player_id": [ann.id, bob.id], "seat": [bob.id],
+            good = {"lobby_id": [room] * 8 + rooms, "player_id": [ann.id, bob.id], "seat": [bob.id],
                     "city": here["routes"], "color": ["Red", "Blue"], "card": [c["name"] for c in state["players"][0]["hand"]] or ["x"],
                     "role": ["Medic"], "difficulty": [4], "max_player": [2], "ready": [True], "closed": [False, True],
                     "direction": ["give"], "move_type": ["driving"]}
@@ -147,16 +151,32 @@ class JunkTest(unittest.TestCase):
                 sender.send("join_game", {"lobby_id": room})
             data = self.message(good, fields)
             before = (rows(), live()) if i % 5 == 0 else None            # (slow: not every time)
+            lobby_events._chat_times.clear()                             # (its limit goes by the clock)
             was_refused = sender.send(event, data)
             refused += was_refused
+            happened.append((event, was_refused, state["log"][0]))
             if before:
                 self.check((event, str(data)[:300]), was_refused, before)
-        self.junk_in_a_waiting_room()
+        self.junk_for_every_event(ann, rooms[-1])
         self.check_saved()
         self.assertGreater(refused, 300)
         self.assertGreater(1000 - refused, 100)                         # (both kinds were really tried)
-        self.assertGreater(server_state.active_games[room]["seq"], 20)  # (real moves too, with junk on them)
+        moves = sum(server_state.active_games[room]["seq"] for room in rooms)
+        self.assertGreater(moves, 100)                                  # (real moves too, with junk on them)
+        print(f"junk: {refused} refused, {moves} moves in {len(rooms)} games, "
+              f"the same every run: {hashlib.sha256(repr(happened).encode()).hexdigest()[:12]}")
         self.assert_it_still_works()
+
+    def junk_for_every_event(self, client, room):
+        """Messages that aren't even a form, and ids that can't be ids."""
+        for event in EVENTS:
+            for junk in (None, "JUNK-text", 5, True, [], ["JUNK-list"]):
+                client.send(event, junk)
+            for field in ("lobby_id", "player_id", "as_player"):
+                for junk in (["JUNK-id"], {}, {"a": 1}, 7):
+                    client.send(event, {field: junk})
+                    client.send(event, {"lobby_id": room, field: junk})
+        self.assertTrue(client.io.is_connected())
 
     def junk_in_a_waiting_room(self):
         """Its own events, as they should be but for one field."""
@@ -221,17 +241,6 @@ class DoorTest(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
         mock.patch.dict(os.environ, {"CRASH_LOUDLY": ""}).start()
         self.report = mock.patch.object(door, "report").start()
-
-    def test_a_bug_in_a_room_event(self):
-        ann = Client("Ann")
-        before = (rows(), live())
-        with mock.patch.object(lobby_events, "emit_lobbies", side_effect=KeyError("secret detail")):
-            ann.io.get_received()
-            ann.io.emit("create_lobby", {"name": "Half", "difficulty": 4, "max_player": 2})
-        told = [m["args"][0]["msg"] for m in ann.io.get_received() if m["name"] == "game_error"]
-        self.assertEqual(told, [door.SORRY])
-        self.assertEqual((rows(), live()), before)                      # the half-made room is gone
-        self.report.assert_called_once()
 
     def test_a_bug_in_a_request(self):
         with mock.patch.object(store, "guest_login", side_effect=KeyError("secret detail")):

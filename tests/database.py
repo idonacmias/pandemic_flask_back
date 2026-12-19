@@ -5,9 +5,17 @@ database on that server, made for it (an older one of that name is dropped):
 
     TEST_POSTGRES=postgresql://... uv run python -m unittest discover tests
 """
+import functools
 import os
 
+import werkzeug.security
+
 os.environ["CRASH_LOUDLY"] = "1"          # a bug in a handler fails the test (lib/door.py)
+REAL_HASH = werkzeug.security.generate_password_hash
+# Passwords are scrambled slowly on purpose; the tests make hundreds: the same, with one round.
+# (Before `import db`, which takes these functions from there.)
+werkzeug.security.generate_password_hash = functools.partial(werkzeug.security.generate_password_hash,
+                                                             method="pbkdf2:sha256:1")
 POSTGRES = os.environ.get("TEST_POSTGRES", "")
 
 

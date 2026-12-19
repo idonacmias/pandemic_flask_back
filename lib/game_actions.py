@@ -11,14 +11,27 @@ from . import game_logic as rules
 from .forms import BadForm, free_text, read
 
 
+class Move:
+    def forget_unused(self, state):
+        """Empty the fields this command doesn't need now (the rules wouldn't
+        even look at them), so nothing else is saved with it."""
+
+    def play(self, state, player_id):
+        raise NotImplementedError
+
+
 # ── The 8 actions (current player, 4 per turn) + the Dispatcher's answer ────
 
 @dataclass
-class MovePlayer:
+class MovePlayer(Move):
     city: str | None = None
     move_type: str | None = None
     pawn_id: str | None = None          # Dispatcher
     card: str | None = None             # Operations Expert
+
+    def forget_unused(self, state):
+        if self.move_type != rules.OPERATIONS_FLIGHT:
+            self.card = None
 
     def play(self, state, player_id):
         rules.move_player(state, player_id, self.city, move_type=self.move_type,
@@ -26,15 +39,19 @@ class MovePlayer:
 
 
 @dataclass
-class BuildResearchStation:
+class BuildResearchStation(Move):
     remove_city: str | None = None      # when all 6 are built
+
+    def forget_unused(self, state):
+        if state["research_stations_left"] > 0:
+            self.remove_city = None
 
     def play(self, state, player_id):
         rules.build_research_station(state, player_id, self.remove_city)
 
 
 @dataclass
-class TreatDisease:
+class TreatDisease(Move):
     color: str | None = None
 
     def play(self, state, player_id):
@@ -42,7 +59,7 @@ class TreatDisease:
 
 
 @dataclass
-class ShareKnowledge:
+class ShareKnowledge(Move):
     player_id: str | None = None
     card: str | None = None
     direction: str | None = None        # give (the default) | take
@@ -52,7 +69,7 @@ class ShareKnowledge:
 
 
 @dataclass
-class DiscoverCure:
+class DiscoverCure(Move):
     color: str | None = None
     cards: list[str] | None = None
 
@@ -61,7 +78,7 @@ class DiscoverCure:
 
 
 @dataclass
-class AnswerRequest:
+class AnswerRequest(Move):
     accept: bool = False
 
     def play(self, state, player_id):
@@ -69,7 +86,7 @@ class AnswerRequest:
 
 
 @dataclass
-class TakeEvent:
+class TakeEvent(Move):
     card: str | None = None
 
     def play(self, state, player_id):
@@ -77,7 +94,7 @@ class TakeEvent:
 
 
 @dataclass
-class PassTurn:
+class PassTurn(Move):
     def play(self, state, player_id):
         rules.pass_turn(state, player_id)
 
@@ -85,19 +102,19 @@ class PassTurn:
 # ── End of turn, hand limit, events ─────────────────────────────────────────
 
 @dataclass
-class ContinueDrawing:
+class ContinueDrawing(Move):
     def play(self, state, player_id):
         rules.continue_drawing(state, player_id)
 
 
 @dataclass
-class InfectCities:
+class InfectCities(Move):
     def play(self, state, player_id):
         rules.infect_cities(state, player_id)
 
 
 @dataclass
-class DiscardCard:
+class DiscardCard(Move):
     card: str | None = None
 
     def play(self, state, player_id):
@@ -105,13 +122,23 @@ class DiscardCard:
 
 
 @dataclass
-class PlayEvent:
+class PlayEvent(Move):
     card: str | None = None
     city: str | None = None
     pawn_id: str | None = None
     infection_card: str | None = None
     order: list[str] | None = None      # (Forecast, in games saved before arrange_forecast)
-    remove_city: str | None = None
+    remove_city: str | None = None      # when all 6 are built
+
+    USES = {rules.AIRLIFT: {"city", "pawn_id"}, rules.GOVERNMENT_GRANT: {"city", "remove_city"},
+            rules.RESILIENT_POPULATION: {"infection_card"}, rules.FORECAST: {"order"}}
+
+    def forget_unused(self, state):
+        uses = self.USES.get(self.card, set())
+        if state["research_stations_left"] > 0:
+            uses = uses - {"remove_city"}
+        for name in {"city", "pawn_id", "infection_card", "order", "remove_city"} - uses:
+            setattr(self, name, None)
 
     def play(self, state, player_id):
         rules.play_event(state, player_id, self.card, target_city=self.city, pawn_id=self.pawn_id,
@@ -119,7 +146,7 @@ class PlayEvent:
 
 
 @dataclass
-class ArrangeForecast:
+class ArrangeForecast(Move):
     order: list[str] | None = None
 
     def play(self, state, player_id):
@@ -127,7 +154,7 @@ class ArrangeForecast:
 
 
 @dataclass
-class TakeSeat:
+class TakeSeat(Move):
     """Not an action: someone new takes the seat of a player who left. (Made
     by the server for the newcomer, so not registered like the others: see
     game_events.)"""

@@ -68,8 +68,8 @@ def create_app():
     # to open a socket with the player's cookie.
     socketio = SocketIO(app, cors_allowed_origins=frontend, async_mode="threading",
                         max_http_buffer_size=capacity.MAX_MESSAGE)
-    capacity.guard(app, socketio, capacity.places)       # at most MAX_PLAYERS at once
     serialize_handlers(socketio)     # one handler at a time: lib/locking.py
+    capacity.guard(app, socketio, capacity.places)       # at most MAX_PLAYERS at once
 
     if os.environ.get("STATIC_DIR"):
         # production: the built frontend at /, this server under /api

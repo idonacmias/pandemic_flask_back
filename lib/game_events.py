@@ -114,7 +114,9 @@ def register_game_events(socketio):
             state = game["game_state"]
             try:
                 acting_id, _ = _acting_for(state, lobby_id, player, data)
-                payload = saved(read_move(name, data))       # (played as it is saved)
+                move = read_move(name, data)
+                move.forget_unused(state)
+                payload = saved(move)                        # (played as it is saved)
             except IllegalMove as e:
                 _error(str(e))
                 return

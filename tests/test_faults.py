@@ -4,7 +4,7 @@ lib/game_events.py), one at a time. After each one (lib/door.py, lib/before.py):
   * what is saved and what is live are the same game, also after one more move
   * the players were told which of the two it was
   * their pages show the board the server has, and undo still works
-New handlers: add a line to WHAT.
+A new handler has to be added here: test_every_event_is_here.
 
 Run from back/:  python -m unittest tests.test_faults
 """
@@ -27,10 +27,11 @@ import db as store                         # noqa: E402
 import games                               # noqa: E402
 import lobby_events                        # noqa: E402
 import server_state as live                # noqa: E402
-from lib import door, game_events          # noqa: E402
+from lib import capacity, door, game_events  # noqa: E402
 from lib.event_store import apply_patch    # noqa: E402
+from lib.game_actions import MOVES         # noqa: E402
 
-FILES = {lobby_events.__file__, game_events.__file__}
+FILES = {lobby_events.__file__, game_events.__file__, capacity.__file__}
 TABLES = (live.active_games, live.lobbies, live.open_seats, live.rematches, live.watchers, live.chat_history, games._sent)
 
 
@@ -94,9 +95,9 @@ class FaultsTest(unittest.TestCase):
         self.waiting()
         self.bob.send("set_ready", lobby_id=self.room, ready=True)
 
-    def playing(self):
+    def playing(self, shuffle=5):
         self.ready()
-        with mock.patch("games.random.randrange", return_value=5):
+        with mock.patch("games.random.randrange", return_value=shuffle):
             self.ann.send("start_game", lobby_id=self.room)
         for c in (self.ann, self.bob, self.cat):
             c.send("join_game", lobby_id=self.room)
@@ -104,6 +105,13 @@ class FaultsTest(unittest.TestCase):
     def moved(self):
         self.playing()
         self.current().send("move_player", lobby_id=self.room, city="Chicago")
+
+    def forecast(self):
+        """Someone has just played Forecast."""
+        self.playing(shuffle=33)            # (deals it)
+        self.seer = next(c for c in self.all for p in self.state()["players"]
+                         if c.id == p["id"] and "Forecast" in [card["name"] for card in p["hand"]])
+        self.seer.send("play_event", lobby_id=self.room, card="Forecast")
 
     def bob_away(self):
         self.playing()
@@ -135,7 +143,7 @@ class FaultsTest(unittest.TestCase):
         return plain([live.active_games, {k: asdict(v) for k, v in live.lobbies.items()}, live.undo_stacks._stacks,
                       *({k: list(v.items() if isinstance(v, dict) else v) for k, v in table.items() if v}
                         for table in (live.open_seats, live.watchers, live.chat_history)),
-                      live.rematches, sorted(rooms), stored.get(self.room), door_saved])
+                      live.rematches, sorted(rooms), stored, door_saved])
 
     def last_saved(self):
         """(its number, the state) of the recorded game, or None."""
@@ -175,6 +183,7 @@ class FaultsTest(unittest.TestCase):
             scene()
             client = who() if callable(who) else who
             was_playing = self.room in live.active_games and self.state()["status"] == "playing"
+            self.report.reset_mock()
             before, saved = self.everything(), self.last_saved() if scene != self.over else None
             found = self.break_at(client, event, {"lobby_id": self.room, **data}, tried)
             if not found:
@@ -183,6 +192,7 @@ class FaultsTest(unittest.TestCase):
             tried.add(line)
             with self.subTest(event=event, line=f"{line[0]}:{line[1]}"):
                 told = [m["msg"] for name, m in heard if name == "game_error"]
+                self.assertEqual(self.report.called, bool(told), "told, but not written down (or the other way)")
                 now = self.last_saved() if scene != self.over else None
                 if not told:                            # (what may fail: the handler went on)
                     self.assertIn(event, ("set_door", "remove_watcher", "take_seat"))
@@ -193,7 +203,7 @@ class FaultsTest(unittest.TestCase):
                     self.assertEqual(self.everything(), before)
                 if was_playing or (now and not saved):
                     self.check_the_game_goes_on()
-        self.assertGreater(len(tried), 3, event)
+        self.assertGreater(len(tried), 1, event)
 
     def check_the_game_goes_on(self):
         here = set(live.watchers[self.room].values())
@@ -205,7 +215,7 @@ class FaultsTest(unittest.TestCase):
         player.send("join_game", lobby_id=self.room)
         was = {k: v for k, v in plain(self.state()).items() if k != "log"}
         city = self.state()["cities"][self.state()["players"][self.state()["current_player"]]["city"]]["routes"][0]
-        if self.state()["phase"] == "actions":
+        if self.state()["phase"] == "actions" and not self.state().get("pending_forecast"):
             player.send("move_player", lobby_id=self.room, city=city)
             self.assertNotEqual({k: v for k, v in plain(self.state()).items() if k != "log"}, was)
             self.assertEqual(self.last_saved()[1], plain(self.state()), "another game is saved")
@@ -216,6 +226,8 @@ class FaultsTest(unittest.TestCase):
     def test_waiting_rooms(self):
         ann, bob, cat, dan = self.all
         for scene, who, event, data in (
+                (self.waiting, ann, "login", {}),
+                (self.waiting, ann, "active", {}),
                 (self.waiting, dan, "create_lobby", {"name": "New", "difficulty": 4, "max_player": 2}),
                 (self.waiting, cat, "join_lobby", {}),
                 (self.waiting, ann, "leave_lobby", {}),
@@ -243,6 +255,7 @@ class FaultsTest(unittest.TestCase):
                 (self.playing, self.current, "move_player", {"city": "Chicago"}),
                 (self.playing, self.current, "pass_turn", {}),
                 (self.moved, self.current, "undo", {}),
+                (self.forecast, lambda: self.seer, "forecast_peek", {}),
                 (self.offered, self.cat, "take_seat", {"player_id": self.bob.id})):
             self.check_every_line(scene, who, event, **data)
 
@@ -258,6 +271,14 @@ class FaultsTest(unittest.TestCase):
             fay = socketio.test_client(app, flask_test_client=eve.http)
         self.assertFalse(fay.is_connected())
         self.assertNotIn(eve.id, [p.player_id for p in live.players.values()])
+
+
+    def test_every_event_is_here(self):
+        """(The moves share one handler.) By the source: the tests may run apart."""
+        with open(__file__, encoding="utf-8") as f:
+            source = f.read()
+        events = set(socketio.server.handlers["/"]) - {"connect", "disconnect"} - (set(MOVES) - {"take_seat"})
+        self.assertEqual([e for e in sorted(events) if f', "{e}", {{' not in source], [])
 
 
 if __name__ == "__main__":

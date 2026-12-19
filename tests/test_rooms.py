@@ -193,19 +193,6 @@ class LeavingTests(unittest.TestCase):
             lobby_events.RESTART_GRACE = grace
         self.assertEqual((self.room(room).creator_id, self.room(room).members), (bob.id, [bob.id]))
 
-    def test_junk_payloads_are_ignored(self):
-        ann = Client("Ann")
-        for event in ("create_lobby", "join_lobby", "leave_lobby", "choose_role", "set_ready", "kick_player",
-                      "send_message", "join_game", "move_player", "undo", "rematch", "take_seat", "open_seat"):
-            for junk in (None, "text", 5, []):
-                ann.io.emit(event, junk)                    # would raise inside the handler before
-            for field in ("lobby_id", "player_id", "as_player"):
-                ann.io.emit(event, {field: ["not an id"]})
-        room = started_game(ann, Client("Bob"))
-        for event in ("pass_turn", "kick_player", "open_seat", "take_seat", "undo"):
-            ann.io.emit(event, {"lobby_id": room, "player_id": {}, "as_player": {"a": 1}})
-        self.assertTrue(ann.io.is_connected())
-
 
 class TableTests(unittest.TestCase):
     def setUp(self):

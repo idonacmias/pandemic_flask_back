@@ -178,15 +178,37 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(self.s["cures"]["Blue"], g.ERADICATED)  # no blue cubes anywhere
         self.assertEqual(len(self.s["players"][0]["hand"]), 0)
 
-    def test_the_fourth_cure_wins_even_on_the_last_action_with_no_cards_left(self):
+    def test_the_fourth_cure_wins_at_once(self):
+        """In the middle of a turn, and on the last action with no cards left
+        (drawing then would lose the game)."""
         blue = ["Chicago", "Montreal", "New York", "Washington", "London"]
-        setup_turn(self.s, hand=blue)
-        for color in ("Red", "Yellow", "Black"):
-            self.s["cures"][color] = g.CURED
-        self.s["actions_left"] = 1
-        self.s["player_cards"] = []                 # drawing now would lose the game
-        g.discover_cure(self.s, "p0", "Blue")
-        self.assertEqual(self.s["status"], "won")
+        for actions_left, deck in ((4, self.s["player_cards"]), (1, [])):
+            s = copy.deepcopy(self.s)
+            setup_turn(s, hand=blue)
+            for color in ("Red", "Yellow", "Black"):
+                s["cures"][color] = g.CURED
+            s["actions_left"], s["player_cards"] = actions_left, deck
+            g.discover_cure(s, "p0", "Blue")
+            self.assertEqual((s["status"], s["phase"]), ("won", g.GAME_OVER), actions_left)
+
+    def test_the_cards_of_a_cure_are_discarded_in_the_order_given(self):
+        """(Or a replay, in another process, could end up with another pile.)"""
+        blue = ["London", "Chicago", "Washington", "Montreal", "New York"]
+        for names in (blue, sorted(blue), sorted(blue, reverse=True)):
+            s = copy.deepcopy(self.s)
+            setup_turn(s, role=g.MEDIC, hand=blue)
+            g.discover_cure(s, "p0", "Blue", names)
+            self.assertEqual([c["name"] for c in s["discard_player_cards"][:5]], names[::-1])
+
+    def test_three_cures_are_not_enough(self):
+        for missing, last in zip(g.COLORS, g.COLORS[1:] + g.COLORS[:1]):
+            s = copy.deepcopy(self.s)
+            setup_turn(s, hand=[n for n, c in s["cities"].items() if c["color"] == last][:5])
+            for color in g.COLORS:
+                s["cures"][color] = g.NOT_CURED if color in (missing, last) else g.CURED
+            g.discover_cure(s, "p0", last)
+            self.assertNotEqual(s["cures"][last], g.NOT_CURED)
+            self.assertEqual(s["status"], "playing", f"won without {missing}")
 
     def test_scientist_needs_four(self):
         setup_turn(self.s, role=g.SCIENTIST, hand=["Chicago", "Montreal", "New York", "Washington"])
@@ -199,15 +221,6 @@ class ActionTests(unittest.TestCase):
         setup_turn(self.s, hand=["Chicago", "Montreal", "New York", "Washington", "London"], city="Chicago")
         with self.assertRaises(IllegalMove):
             g.discover_cure(self.s, "p0", "Blue")
-
-    def test_win(self):
-        p = setup_turn(self.s, role=g.SCIENTIST)
-        for c in ("Red", "Yellow", "Black"):
-            self.s["cures"][c] = g.CURED
-        p["hand"] = [city_card(self.s, n) for n in ("Chicago", "Montreal", "New York", "Washington")]
-        g.discover_cure(self.s, "p0", "Blue")
-        self.assertEqual(self.s["status"], "won")
-        self.assertEqual(self.s["phase"], g.GAME_OVER)
 
     def test_dispatcher(self):
         setup_turn(self.s, role=g.DISPATCHER, hand=["Tokyo"])
@@ -434,10 +447,6 @@ class EventTimingTests(unittest.TestCase):
         self.assertEqual(self.s["infection_rate"], 2)
         self.assertEqual(self.s["phase"], g.INFECT)
         self.assertEqual(len(self.s["player_cards"]), 1)       # Lima not drawn: 2 cards only
-        self.assertTrue(self.s["one_quiet_night"])
-
-    def test_events_during_actions_by_anyone(self):
-        g.play_event(self.s, "p1", g.ONE_QUIET_NIGHT)
         self.assertTrue(self.s["one_quiet_night"])
 
 

@@ -73,7 +73,11 @@ moves that change affects.
 
 ```bash
 .venv/bin/python -m unittest discover tests
+.venv/bin/python -m tools.run_tests          # the same tests, several files at a time
 ```
+
+After changing a sentence the players see, write the list the Hebrew test uses again:
+`python3 tools/server_sentences.py ../front/src/lib/__fixtures__/server_sentences.json`
 
 Rules, event store, persistence, migrations (an empty and an old database,
 renaming down and up), undo, and the live socket updates. GitHub Actions runs

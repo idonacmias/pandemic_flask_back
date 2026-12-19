@@ -4,12 +4,14 @@ Run from back/:  python -m unittest discover tests"""
 import os
 import tempfile
 import unittest
-from tests.database import test_database, POSTGRES   # noqa: E402
+from unittest import mock
+from tests.database import test_database, REAL_HASH   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("accounts", _tmp.name)
 os.environ["MAIL_MODE"] = "test"           # never real email from the tests (lib/mailer.py)
 from app import app, socketio            # noqa: E402  (after DATABASE_URL)
+import db as store                        # noqa: E402
 import routes                             # noqa: E402
 os.environ.pop("DATABASE_URL", None)
 
@@ -77,6 +79,17 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(b.post("/login", json={"name": "Tal", "password": "wrong"}).status_code, 400)
         r = b.post("/login", json={"name": "Tal", "password": "right-pass"})
         self.assertEqual((r.status_code, r.get_json()["error"]), (429, "Too many tries: wait a few minutes"))
+
+    def test_passwords_are_kept_scrambled_the_strong_way(self):
+        """The real thing, once (the other tests use a quick one: tests/database.py)."""
+        with mock.patch.object(store, "generate_password_hash", REAL_HASH):
+            browser().post("/register", json={"name": "Strong", "password": "secret-pass"})
+        with app.app_context():
+            kept = store.account_by_name("Strong").password_hash
+        self.assertRegex(kept, r"^scrypt:32768:8:1\$")
+        self.assertNotIn("secret-pass", kept)
+        for password, status in (("secret-pass", 200), ("secret-pasS", 400)):
+            self.assertEqual(browser().post("/login", json={"name": "Strong", "password": password}).status_code, status)
 
     def test_the_socket_knows_the_account(self):
         b = browser()
