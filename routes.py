@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote
 from flask import jsonify, redirect, request
 
 import db as store
-from lib import account_mail, google_login
+from lib import account_mail, capacity, google_login
 from games import get_game, public_game
 from lib.locking import locked
 from replay import replay_response
@@ -118,6 +118,18 @@ def register_routes(app):
         """An account with a password gives it for changes like these; one
         without (Google only) must have logged in with Google just now."""
         return player.password_hash is not None or store.recent_login(request.cookies.get(store.SESSION_COOKIE))
+
+    @app.errorhandler(413)
+    def too_large(_error):
+        return jsonify({"error": "That is too much text"}), 413
+
+    @app.route("/connection", methods=["GET"])
+    def http_connection():
+        """Why this browser's live connection is refused now (lib/capacity.py),
+        or null: {error, max_players}."""
+        player = cookie_player()
+        return jsonify({"error": capacity.places.refusal(player.id if player else None),
+                        "max_players": capacity.places.max_players})
 
     @app.route("/me", methods=["GET"])
     def http_me():

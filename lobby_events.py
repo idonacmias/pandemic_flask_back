@@ -19,7 +19,7 @@ from server_state import (players, lobbies, active_games, chat_history, cookie_p
 LOBBY_NAME_MAX = 40
 EPIDEMIC_CHOICES = (4, 5, 6)              # Intro, Standard, Heroic
 PLAYER_COUNTS = (2, 3, 4)
-CHAT_MAX = 500                            # characters per message
+CHAT_MAX = 200                            # characters per message
 CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
 _chat_times = defaultdict(deque)          # player id -> times of their last messages
 

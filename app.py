@@ -17,6 +17,7 @@ Settings (environment variables):
   STATIC_DIR        the built frontend: served at /, this server moves to /api
                     (lib/serve_front.py; set in the Dockerfile)
   RENDER_EXTERNAL_URL  (set by Render) the default for FRONTEND_ORIGINS
+  MAX_PLAYERS       players connected at once (30; lib/capacity.py)
   PORT, THREADS     the production server (gunicorn.conf.py)
   BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
   SMTP_PORT, MAIL_MODE
@@ -43,6 +44,7 @@ from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
 from lobby_events import register_lobby_events, forget_absent_players
 from routes import register_routes
+from lib import capacity
 from lib.locking import serialize_handlers
 from lib.serve_front import FrontAndApi
 from lib.game_events import register_game_events
@@ -51,6 +53,7 @@ from lib.game_events import register_game_events
 def create_app():
     app = Flask(__name__)
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+    app.config["MAX_CONTENT_LENGTH"] = capacity.MAX_MESSAGE      # a larger request: 413, unread
     init_db(app)   # back/instance/pandemic.db unless DATABASE_URL says otherwise
 
     # Cookies need credentials, and credentials need named origins (not "*").
@@ -62,7 +65,9 @@ def create_app():
 
     # Same origins for the live connection: another website must not be able
     # to open a socket with the player's cookie.
-    socketio = SocketIO(app, cors_allowed_origins=frontend, async_mode="threading")
+    socketio = SocketIO(app, cors_allowed_origins=frontend, async_mode="threading",
+                        max_http_buffer_size=capacity.MAX_MESSAGE)
+    capacity.guard(app, socketio, capacity.places)       # at most MAX_PLAYERS at once
     serialize_handlers(socketio)     # one handler at a time: lib/locking.py
 
     if os.environ.get("STATIC_DIR"):

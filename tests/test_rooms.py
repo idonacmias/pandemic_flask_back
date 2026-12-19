@@ -224,6 +224,12 @@ class TableTests(unittest.TestCase):
         dan.emit("pass_turn", lobby_id=room)
         self.assertIn("not in this game", dan.received("game_error")[0]["msg"])
 
+    def test_a_chat_message_has_at_most_200_characters(self):
+        self.ann.emit("send_message", lobby_id=self.room, text="x" * 200)
+        self.assertEqual(len(self.bob.received("new_message")), 1)
+        self.ann.emit("send_message", lobby_id=self.room, text="x" * 201)
+        self.assertEqual(self.bob.received("new_message"), [])
+
     def test_a_player_can_play_for_an_absent_one(self):
         room = self.room
         me = {self.ann.id: self.ann, self.bob.id: self.bob}

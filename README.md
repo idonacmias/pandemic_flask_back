@@ -134,7 +134,7 @@ The server runs Flask-SocketIO in **threading** mode (WebSockets through
 under one lock (`lib/locking.py`), so commands never interleave.
 
     python app.py                                  # development (port 5000)
-    gunicorn -w 1 --threads 100 -b :5000 app:app   # production: ONE worker (the games live in its memory)
+    gunicorn -c gunicorn.conf.py app:app           # production: ONE worker (the games live in its memory)
 
 Environment variables: `FRONTEND_ORIGINS` (addresses allowed to use the HTTP
 routes and the socket, comma-separated), `SECRET_KEY` (random at each start
@@ -142,7 +142,12 @@ if unset; nothing depends on it surviving a restart), `COOKIE_SECURE=1` (login
 cookie over HTTPS only), `DATABASE_URL`.
 
 Limits: lobby names up to 40 characters, 4-6 epidemic cards, 2-4 players;
-chat messages up to 500 characters, at most 5 per 10 seconds, members only.
+chat messages up to 200 characters, at most 5 per 10 seconds, members only.
+
+**Places** (`lib/capacity.py`): at most `MAX_PLAYERS` (30) players are connected
+at once, each in up to 4 tabs, and only with a login. The others see "Sorry, we
+are full" and get in once there is a place. A dropped connection keeps its
+place for a minute. Any request or live message over 64 KB is refused.
 
 After a restart the unfinished games, the lobbies still waiting for players
 (table `waiting_lobbies`) and the undo history (rebuilt from the event log)
