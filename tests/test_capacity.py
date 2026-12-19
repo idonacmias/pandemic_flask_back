@@ -74,6 +74,13 @@ class PlacesTest(unittest.TestCase):
         self.assertIsNone(self.places.enter("c2", "ann"))
         self.assertIsNone(self.places.enter("c3", "bob"))
 
+    def test_after_a_restart_those_who_were_in_go_first(self):
+        self.now = capacity.AFTER_START - 1
+        self.assertEqual(self.places.enter("c1", "fay", waiting=True), FULL)
+        self.assertIsNone(self.places.enter("c2", "ann"))
+        self.now = capacity.AFTER_START
+        self.assertIsNone(self.places.enter("c3", "fay", waiting=True))
+
     def test_players_from_one_address(self):
         places = Places(max_players=10, per_address=2, clock=lambda: self.now)
         self.assertIsNone(places.enter("c1", "ann", "1.1.1.1"))
@@ -181,10 +188,10 @@ class RealServerTest(unittest.TestCase):
     def guest(self, name):
         return self.ask("/login", {"name": name})[2]
 
-    def connect(self, cookie=None):
+    def connect(self, cookie=None, query=""):
         """Open a live connection; False if it is refused."""
         try:
-            ws = simple_websocket.Client(f"ws://{self.at}/socket.io/?EIO=4&transport=websocket",
+            ws = simple_websocket.Client(f"ws://{self.at}/socket.io/?EIO=4&transport=websocket{query}",
                                          headers={"Cookie": cookie} if cookie else None)
         except (simple_websocket.ConnectionError, simple_websocket.ConnectionClosed):
             return False
@@ -197,6 +204,11 @@ class RealServerTest(unittest.TestCase):
     def test_no_login_no_connection(self):
         self.assertFalse(self.connect())
         self.assertFalse(self.connect("pandemic_session=made-up"))
+
+    def test_a_waiting_browser_lets_the_others_go_first(self):
+        ann = self.guest("Ann")
+        self.assertFalse(self.connect(ann, "&waiting=1"))              # (the places are just made)
+        self.assertTrue(self.connect(ann))
 
     def test_full_and_then_a_place(self):
         ann, bob, cat = self.guest("Ann"), self.guest("Bob"), self.guest("Cat")

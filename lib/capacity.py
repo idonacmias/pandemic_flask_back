@@ -10,6 +10,9 @@ connection itself opens (Engine.IO, before any Socket.IO event):
     person can't take all the places (a home shares one address)
   * a player whose connection drops keeps their place for KEEP_PLACE seconds:
     a full server must not lock anyone out of the game they are in
+A restart empties the places: for AFTER_START seconds the browsers that were
+waiting outside (they say so: ?waiting=1) let those who were in go first.
+
 A refused browser keeps trying, so it gets in once there is a place; it asks
 GET /connection why, to tell the player.
 
@@ -22,6 +25,7 @@ import ipaddress
 import os
 import threading
 import time
+from urllib.parse import parse_qs
 
 from flask import request
 from werkzeug.http import parse_cookie
@@ -32,6 +36,7 @@ MAX_PLAYERS = int(os.environ.get("MAX_PLAYERS") or 30)
 PER_ADDRESS = int(os.environ.get("PLAYERS_PER_ADDRESS") or 5)
 TABS = 4
 KEEP_PLACE = 60                  # seconds
+AFTER_START = 15                 # seconds (a browser tries again every 7 at most)
 IDLE_AFTER = 15 * 60             # seconds
 ANSWER_IN = 60                   # seconds
 WAITING = 20                     # seconds since the last try (a waiting browser tries every few)
@@ -63,6 +68,7 @@ class Places:
         self.max_players, self.tabs, self.keep, self.per_address = max_players, tabs, keep, per_address
         self.idle_after, self.answer_in, self.clock = idle_after, answer_in, clock
         self._lock = threading.Lock()
+        self._started = clock()
         self._connections = {}           # connection id -> (player id, address)
         self._left = {}                  # player id -> (when their last connection closed, address)
         self._active = {}                # player id -> when they last touched the page
@@ -96,11 +102,14 @@ class Places:
         with self._lock:
             return self._refusal(player_id, same_home(address))
 
-    def enter(self, connection, player_id, address=None):
-        """Take a place for a new connection: None, or why not."""
+    def enter(self, connection, player_id, address=None, waiting=False):
+        """Take a place for a new connection: None, or why not. waiting: this
+        browser was refused before, and has waited for a place since."""
         address = same_home(address)
         with self._lock:
             why = self._refusal(player_id, address)
+            if why is None and waiting and self.clock() - self._started < AFTER_START:
+                return FULL
             if why is None:
                 self._connections[connection] = (player_id, address)
                 self._left.pop(player_id, None)
@@ -172,7 +181,8 @@ def guard(app, socketio, places):
 
     def on_connect(connection, environ):
         token = parse_cookie(environ.get("HTTP_COOKIE", "")).get(store.SESSION_COOKIE)
-        why = places.enter(connection, player_of(token), environ.get("REMOTE_ADDR"))
+        waiting = "waiting" in parse_qs(environ.get("QUERY_STRING", ""))
+        why = places.enter(connection, player_of(token), environ.get("REMOTE_ADDR"), waiting)
         if why is None:
             tokens[connection] = token
         return accept(connection, environ) if why is None else why       # (text: refused, with a 401)
