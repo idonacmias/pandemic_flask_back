@@ -328,12 +328,14 @@ def register_lobby_events(socketio):
     @socketio.on("disconnect")
     def on_disconnect(reason=None):
         player = players.pop(request.sid, None)
-        for lobby_id, sockets in list(watchers.items()):     # the games they had open
-            if sockets.pop(request.sid, None) is not None:
-                emit_presence(socketio, lobby_id)
-        if not player:
-            return
-        print(f"[disconnect] {player.name}")
+        had_open = [lobby_id for lobby_id, sockets in watchers.items() if sockets.pop(request.sid, None) is not None]
+        if player:
+            print(f"[disconnect] {player.name}")
+            _leave_later(player)
+        for lobby_id in had_open:           # (last: whatever fails here, they are gone)
+            emit_presence(socketio, lobby_id)
+
+    def _leave_later(player):
         # Their waiting rooms: only if they don't come back (a page refresh
         # reconnects within a second or two, and keeps them in, as host too).
         app = current_app._get_current_object()

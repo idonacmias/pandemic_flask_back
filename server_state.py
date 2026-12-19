@@ -168,3 +168,14 @@ def presence_payload(lobby_id):
 
 def emit_presence(socketio, lobby_id):
     socketio.emit("presence", presence_payload(lobby_id), to=lobby_id)
+
+
+def sync_player_objects(state):
+    """Keep the lobby's Player objects (role/city/hand) in step with the game."""
+    lookup = {p.player_id: p for p in players.values()}
+    for game_player in state["players"]:
+        player = lookup.get(game_player["id"])
+        if player:
+            player.role = game_player["role"]
+            player.city = game_player["city"]
+            player.hand = game_player["hand"]

@@ -61,9 +61,8 @@ from games import load_game, record_change, broadcast_update, full_update
 from server_state import (players, lobbies, active_games, undo_stacks, chat_history, watchers,
                           open_seats, rematches, is_online, sids_of, emit_presence,
                           game_player_ids, why_not_see,
-                          store_lobby, emit_lobbies)
+                          store_lobby, emit_lobbies, sync_player_objects)
 
-from . import door
 from .forms import read, saved
 from .game_actions import MOVES, SEAT_EVENTS, read_move, run_action
 from .payload import clean
@@ -102,7 +101,7 @@ def register_game_events(socketio):
     def game_event(name):
         """Register the socket event `name`: run the command, record the change
         (event sourcing), broadcast the new state. An IllegalMove goes back to
-        the caller only and changes nothing."""
+        the caller only and changes nothing (a bug: lib/door.py)."""
         @socketio.on(name)
         def handler(data=None):
             data = clean(data)
@@ -129,15 +128,9 @@ def register_game_events(socketio):
             except IllegalMove as e:
                 _error(str(e))
                 return
-            except Exception:        # a bug: the game goes back to how it was, nothing is recorded
-                game["game_state"] = before
-                _sync_player_objects(before)
-                door.report(f"move {name}")
-                _error("Something went wrong: that move was not made")
-                return
 
             print(f"[{name}] {player.name}: {state['log'][0] if state['log'] else ''}")
-            _sync_player_objects(state)
+            sync_player_objects(state)
             record_change(game, name, acting_id, payload, before)
             undo_stacks.record(lobby_id, game["seq"], name, acting_id, payload, before, state,
                                unlimited=bool(game.get("unlimited_undo")))
@@ -316,22 +309,18 @@ def register_game_events(socketio):
             run_action(state, "take_seat", player.player_id, payload)
         except IllegalMove as e:
             return _error(str(e))
-        except Exception:            # a bug: as in game_event
-            game["game_state"] = before
-            door.report("move take_seat")
-            return _error("Something went wrong: the seat was not taken")
         open_seats[lobby_id].remove(seat)
         lobby = lobbies.get(lobby_id)
         for members in (game.get("members"), lobby and lobby.members):
             if members is not None and seat in members:
                 members[members.index(seat)] = player.player_id
+        sync_player_objects(state)
+        record_change(game, "take_seat", player.player_id, payload, before)
         try:
             store.add_member(lobby_id, player.player_id)
         except Exception as e:      # the game goes on; only their game list misses it
             store.db.session.rollback()
             print(f"[db] could not add {player.name} to game {lobby_id}: {e}")
-        _sync_player_objects(state)
-        record_change(game, "take_seat", player.player_id, payload, before)
         undo_stacks.record(lobby_id, game["seq"], "take_seat", player.player_id, payload, before, state)
         print(f"[take_seat] {state['log'][0]}")
         broadcast_update(socketio, game)
@@ -382,7 +371,7 @@ def register_game_events(socketio):
             return
         before = game["game_state"]
         game["game_state"] = restored
-        _sync_player_objects(restored)
+        sync_player_objects(restored)
         record_change(game, "undo", acting_id, {"undoes": entry["seq"], **({"also": entry["also"]} if entry["also"] else {})}, before)
         print(f"[undo] {player.name}: {restored['log'][0]}")
         broadcast_update(socketio, game)
@@ -408,14 +397,3 @@ def register_game_events(socketio):
     for event_name in MOVES:
         if event_name not in SEAT_EVENTS:
             game_event(event_name)
-
-
-def _sync_player_objects(state):
-    """Keep the lobby's Player objects (role/city/hand) in step with the game."""
-    lookup = {p.player_id: p for p in players.values()}
-    for game_player in state["players"]:
-        player = lookup.get(game_player["id"])
-        if player:
-            player.role = game_player["role"]
-            player.city = game_player["city"]
-            player.hand = game_player["hand"]

@@ -162,8 +162,9 @@ their players can open them. Who is out, and the door, survive a restart.
 `routes.py`. A new field is one line in its class: it is then accepted, used and
 saved. Anything else in a message is left out, and what can't be right is
 refused. Errors aren't hidden in the code: they end in one place (`lib/door.py`),
-which puts things back, logs the error and tells the player something went
-wrong. `tests/test_junk.py` sends random junk and checks that nothing crashes or
+which puts everything back (or, if the move was saved already, keeps it:
+`lib/before.py`), logs the error and tells the player. `tests/test_faults.py`
+puts a bug before every line of the live handlers to check that. `tests/test_junk.py` sends random junk and checks that nothing crashes or
 is saved.
 
 After a restart the unfinished games, the lobbies still waiting for players

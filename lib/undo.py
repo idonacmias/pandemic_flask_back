@@ -141,5 +141,15 @@ class UndoStacks:
                     self.record(game_id, ev.seq, ev.event, ev.player_id, ev.data or {}, before, state, unlimited)
             before = state
 
+    def copy(self, game_id):
+        """To put back later. (Of its entries only the newest can change: record().)"""
+        stack = self._stacks.get(game_id)
+        return stack and [*stack[:-1], {**stack[-1], "also": list(stack[-1]["also"])}]
+
+    def put_back(self, game_id, stack):
+        self._stacks.pop(game_id, None)
+        if stack:
+            self._stacks[game_id] = stack
+
     def forget(self, game_id):
         self._stacks.pop(game_id, None)

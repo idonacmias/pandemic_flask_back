@@ -373,7 +373,8 @@ class TableTests(unittest.TestCase):
         def half_done(self, s, p):              # a rules bug halfway through a move
             s["outbreaks"] = 7
             raise KeyError("oops")
-        with mock.patch.object(game_actions.TreatDisease, "play", half_done):
+        with mock.patch.object(game_actions.TreatDisease, "play", half_done), \
+                mock.patch.dict(os.environ, {"CRASH_LOUDLY": ""}):
             player.emit("treat_disease", lobby_id=room)
         self.assertIn("Something went wrong", player.received("game_error")[0]["msg"])
         self.assertEqual(state(room), before)                       # nothing changed

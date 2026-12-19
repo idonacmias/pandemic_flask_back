@@ -1,13 +1,11 @@
 """The one place where a failing request or live message ends. The code inside
 doesn't hide its errors: they come out here, where what was half done is put
-back, the error is written down (report) and the player is told, without its
-details.
+back (lib/before.py), the error is written down (report) and the player is
+told, without its details.
 
   BadForm          the message itself can't be (lib/forms.py): told why
   anything else    a bug of ours: "Something went wrong"
-
-(The game's moves have their own inside this one: lib/game_events.game_event.)"""
-import copy
+"""
 import os
 import traceback
 
@@ -16,10 +14,12 @@ from flask_socketio import emit
 from werkzeug.exceptions import HTTPException
 
 import db as store
+from lib.before import Before
 from lib.forms import BadForm
-from server_state import active_games, lobbies, store_lobby
+from server_state import players
 
 SORRY = "Something went wrong: nothing was changed"
+SORRY_SAVED = "Something went wrong, but what you did was saved"
 
 
 def report(where):
@@ -37,38 +37,29 @@ def _tell(message):
     emit("error", {"msg": message})
 
 
-def through(event, handler, *args):
+def through(socketio, event, handler, *args):
     """Run the handler of a live message (under STATE_LOCK)."""
     lobby_id = args[0].get("lobby_id") if args and isinstance(args[0], dict) else None
-    lobby_id = lobby_id if isinstance(lobby_id, str) else None
-    rooms, games = set(lobbies), set(active_games)
-    room, game = copy.deepcopy(lobbies.get(lobby_id)), active_games.get(lobby_id)
-    game_was = dict(game) if game is not None else None
+    before = Before(socketio, lobby_id if isinstance(lobby_id, str) else None)
     try:
         return handler(*args)
     except BadForm as e:            # (forms are read before anything is changed)
         _tell(str(e))
-    except Exception:
+    except Exception as error:
         report(f"live message {event}")
-        store.db.session.rollback()
-        for new in set(active_games) - games:
-            del active_games[new]
-        for new in set(lobbies) - rooms:
-            del lobbies[new]
-            store_lobby(new)
-        if game is not None:
-            game.clear()
-            game.update(game_was)
-            active_games[lobby_id] = game
-        if room is not None:
-            lobbies[lobby_id] = room
-            store_lobby(lobby_id)
+        told = SORRY
+        try:
+            if before.put_back():
+                told = SORRY_SAVED
+        except Exception:           # (the database is gone too, for example)
+            report(f"putting back after {event}")
         if _loud():
-            raise
+            raise error
         if event == "connect":
+            players.pop(request.sid, None)
             return False            # refused: the browser tries again
         if event != "disconnect":
-            _tell(SORRY)
+            _tell(told)
 
 
 def for_requests(app):
