@@ -15,9 +15,13 @@ one by one, also other players' and past turns (drawn cards and infections go
 back as they were: the decks' order is part of the state, so playing on gives
 the same cards). Only a seat changing hands and the end of the game stay.
 
+An event card is taken back as one move: the card returns to its player and
+everything it did is gone. Forecast is two commands (play it, arrange the
+cards), joined into one entry here.
+
 Per game there is a stack of {seq, player_id, label, anyone, log, back}: back
 is the patch from the state after the command to the one before it (not whole
-states: an unlimited history would be large), log the log before it.
+states: an unlimited history would be large), log the log before it. also: the seqs of the commands joined to it.
 
 The stack is in memory, and rebuilt from the recorded history after a restart.
 An undo is stored in the event log like any command (event "undo"), so the
@@ -69,15 +73,33 @@ def _label(player_id, before, after):
     return next((line for line in lines if name and name in line), lines[0] if lines else "")
 
 
+def undone_seqs(events):
+    """The seqs a replay or the statistics leave out: every undo and the
+    commands it took back."""
+    out = set()
+    for ev in events:
+        if ev.event == "undo":
+            data = ev.data or {}
+            out |= {ev.seq, data.get("undoes"), *(data.get("also") or [])}
+    return out
+
+
 class UndoStacks:
     def __init__(self):
         self._stacks = {}           # game id -> [entry, ...]
 
     def record(self, game_id, seq, event, player_id, data, before, after, unlimited=False):
         """Call after every stored command."""
-        if can_undo(event, data, before, after, unlimited):
+        if event == "arrange_forecast" and can_undo(event, data, before, after, unlimited):
+            # Nothing can come between playing Forecast and this, so the newest
+            # entry is that (or there is none: a new player took the seat).
+            played = self.top(game_id)
+            if played:
+                played["also"].append(seq)
+                played["back"] = make_diff(_without_log(after), _without_log(before)) + played["back"]
+        elif can_undo(event, data, before, after, unlimited):
             self._stacks.setdefault(game_id, []).append(
-                {"seq": seq, "player_id": player_id, "anyone": unlimited,
+                {"seq": seq, "also": [], "player_id": player_id, "anyone": unlimited,
                  "label": _label(player_id, before, after) or event, "log": list(before.get("log") or []),
                  "back": make_diff(_without_log(after), _without_log(before))})
         else:

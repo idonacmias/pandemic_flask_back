@@ -359,6 +359,40 @@ class TableTests(unittest.TestCase):
         ann.emit("rematch", lobby_id=room)
         self.assertTrue(server_state.lobbies[ann.received("rematch_room")[0]["room"]].unlimited_undo)
 
+    def test_an_undone_forecast_is_one_move_everywhere(self):
+        ann, bob = self.ann, self.bob
+        ann.emit("create_lobby", name="Seer", difficulty=4, max_player=2, unlimited_undo=True)
+        room = ann.received("lobby_created")[0]["id"]
+        for c in (ann, bob):
+            c.emit("join_lobby", lobby_id=room)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        from unittest import mock
+        with mock.patch("games.random.randrange", return_value=33):         # deals Forecast to someone
+            ann.emit("start_game", lobby_id=room)
+        for c in (ann, bob):
+            c.emit("join_game", lobby_id=room)
+            c.io.get_received()
+        holder = next(p["id"] for p in state(room)["players"] if any(c["name"] == "Forecast" for c in p["hand"]))
+        seer = ann if holder == ann.id else bob
+        for _ in range(2):
+            seer.emit("play_event", lobby_id=room, card="Forecast")
+            seer.emit("forecast_peek", lobby_id=room)
+            names = [c["name"] for c in seer.received("forecast_cards")[0]["cards"]]
+            seer.emit("arrange_forecast", lobby_id=room, order=names[::-1])
+            self.assertNotIn("pending_forecast", state(room))
+            with app.app_context():                             # (a restart in between)
+                for table in (server_state.active_games, server_state.lobbies):
+                    table.pop(room)
+                games.restore_games()
+            bob.emit("undo", lobby_id=room)
+            hand = next(p["hand"] for p in state(room)["players"] if p["id"] == holder)
+            self.assertIn("Forecast", [c["name"] for c in hand])
+            self.assertEqual([c["name"] for c in state(room)["infection_cards"][:6]], names)
+        replay = ann.http.get(f"/replay/{room}").get_json()
+        self.assertEqual((replay["undone"], replay["steps"]), (2, []))
+        with app.app_context():
+            self.assertEqual(verify_record(store.db.session.get(store.GameRecordModel, room))[1], [])
+
     def test_tutorial_rooms(self):
         """The tutorial option reaches the lobby list, the room, the game and a rematch."""
         ann, bob = self.ann, self.bob

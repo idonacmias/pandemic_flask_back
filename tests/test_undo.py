@@ -83,7 +83,7 @@ class UnlimitedUndoTests(unittest.TestCase):
         for seed in range(12):
             rng = random.Random(seed)
             state = g.new_game_state(cities(), [{"id": f"p{i}", "name": f"P{i}"} for i in range(3)], 4, seed=seed)
-            stacks, states = UndoStacks(), []
+            stacks, states, seq = UndoStacks(), [], 0
             while len(states) < 120:
                 event, pid, data = random_command(state, rng)
                 before = copy.deepcopy(state)
@@ -94,8 +94,10 @@ class UnlimitedUndoTests(unittest.TestCase):
                 if state["status"] != "playing":
                     state = before
                     break
-                stacks.record("G", len(states) + 1, event, pid, data, before, state, unlimited=True)
-                states.append(before)
+                seq += 1
+                stacks.record("G", seq, event, pid, data, before, state, unlimited=True)
+                if event != "arrange_forecast":                             # (one step with playing it)
+                    states.append(before)
             self.assertGreater(len(states), 10)
             for before in reversed(states):
                 _, state = stacks.pop("G", "p2", "P2", state)           # whoever did it
@@ -104,19 +106,28 @@ class UnlimitedUndoTests(unittest.TestCase):
                 self.assertEqual({**state, "log": 0}, {**before, "log": 0})       # decks and all
             self.assertIsNone(stacks.public("G"))
 
-    def test_forecast_gives_back_the_order_then_the_card(self):
-        state, stacks = new_state(), UndoStacks()
-        setup_turn(state)
-        state["players"][1]["hand"] = [{"name": g.FORECAST, "type": g.EVENT, "color": None}]
-        order = [c["name"] for c in state["infection_cards"][:6]]
-        act(stacks, state, 1, "play_event", "p1", {"card": g.FORECAST}, True)
-        act(stacks, state, 2, "arrange_forecast", "p1", {"order": order[::-1]}, True)
-        _, state = stacks.pop("G", "p0", "Ann", state)
-        self.assertEqual([c["name"] for c in state["infection_cards"][:6]], order)
-        self.assertEqual(state["pending_forecast"], "p1")
-        _, state = stacks.pop("G", "p0", "Ann", state)
-        self.assertEqual(state["players"][1]["hand"][0]["name"], g.FORECAST)
-        self.assertNotIn("pending_forecast", state)
+    def test_every_event_card_comes_back_in_one_undo(self):
+        """The card in its player's hand, and everything it did gone."""
+        for card in g.EVENTS:
+            for arranged in ((False, True) if card == g.FORECAST else (False,)):
+                with self.subTest(card=card, arranged=arranged):
+                    state, stacks = new_state(), UndoStacks()
+                    setup_turn(state)
+                    state["players"][1]["hand"] = [{"name": card, "type": g.EVENT, "color": None}]
+                    act(stacks, state, 1, "move_player", "p0", {"city": "Chicago"}, True)
+                    before = act(stacks, state, 2, "play_event", "p1", {
+                        "card": card, "city": "Lima", "pawn_id": "p0",
+                        "infection_card": state["discard_infection_cards"][0]["name"]}, True)
+                    self.assertEqual(state["players"][1]["hand"], [])
+                    if arranged:
+                        order = [c["name"] for c in state["infection_cards"][:6]]
+                        act(stacks, state, 3, "arrange_forecast", "p1", {"order": order[::-1]}, True)
+                    entry, state = stacks.pop("G", "p0", "Ann", state)
+                    self.assertEqual({**state, "log": 0}, {**before, "log": 0})
+                    self.assertEqual(state["players"][1]["hand"][0]["name"], card)
+                    self.assertEqual(state["log"], [f"↶ Ann undid: P1 plays {card}"] + before["log"])
+                    self.assertEqual((entry["seq"], entry["also"]), (2, [3] if arranged else []))
+                    self.assertEqual(stacks.public("G")["label"], "P0: Atlanta -> Chicago (driving)")
 
     def test_not_past_a_new_player_or_the_end(self):
         state, stacks = new_state(), UndoStacks()

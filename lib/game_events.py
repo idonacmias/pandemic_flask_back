@@ -306,7 +306,7 @@ def register_game_events(socketio):
         before = game["game_state"]
         game["game_state"] = restored
         _sync_player_objects(restored)
-        record_change(game, "undo", acting_id, {"undoes": entry["seq"]}, before)
+        record_change(game, "undo", acting_id, {"undoes": entry["seq"], **({"also": entry["also"]} if entry["also"] else {})}, before)
         print(f"[undo] {player.name}: {restored['log'][0]}")
         broadcast_update(socketio, game)
 

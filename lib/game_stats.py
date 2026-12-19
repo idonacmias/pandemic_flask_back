@@ -16,7 +16,7 @@ The score (won games only; None for a loss) ranks games in the high scores:
 SCORE_VERSION says which formula a saved score used: older ones are worked
 out again from their statistics (rescore).
 """
-from lib.undo import UNDO_MARK
+from lib.undo import UNDO_MARK, undone_seqs
 
 COLORS = ("Blue", "Yellow", "Black", "Red")
 MAX_OUTBREAKS = 8
@@ -89,8 +89,7 @@ def compute_stats(lobby, history):
     history = list(history)
     if not history:
         raise ValueError("no events")
-    undone = {ev.seq for ev, _ in history if ev.event == "undo"}
-    undone |= {(ev.data or {}).get("undoes") for ev, _ in history if ev.event == "undo"}
+    undone = undone_seqs(ev for ev, _ in history)
     steps = [(ev, state) for ev, state in history[1:] if ev.seq not in undone]
 
     first_ev, start = history[0]
@@ -179,5 +178,5 @@ def compute_stats(lobby, history):
         # cards left in the player deck at the end
         "fewest_cubes_left": min_cubes,
         "player_cards_left": player_cards_left,
-        "undone_moves": len(undone) // 2,
+        "undone_moves": sum(ev.event == "undo" for ev, _ in history),
     })

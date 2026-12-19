@@ -117,8 +117,8 @@ event log when the server starts. An undo is stored in the event log as an
 
 **Forecast** takes two commands: `play_event` uses the card up, then the game
 waits until its player has put the 6 cards back (`forecast_peek`,
-`arrange_forecast`). With unlimited undo, undoing these gives back the original
-order, then the card.
+`arrange_forecast`). With unlimited undo, one undo takes back both: the card
+returns, and the original order.
 
 **Replay** (`GET /replay/<game_id>`, only for the game's players): the first
 state plus the changes of every event, all through `public_view`, so the draw
