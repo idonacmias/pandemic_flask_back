@@ -41,8 +41,8 @@ def new_room(host, private=False):
     return room
 
 
-def started_game(host, *others):
-    room = new_room(host)
+def started_game(host, *others, private=False):
+    room = new_room(host, private)
     for c in others:
         c.emit("join_lobby", lobby_id=room)
         c.emit("set_ready", lobby_id=room, ready=True)
@@ -229,6 +229,71 @@ class TableTests(unittest.TestCase):
         self.assertEqual(len(self.bob.received("new_message")), 1)
         self.ann.emit("send_message", lobby_id=self.room, text="x" * 201)
         self.assertEqual(self.bob.received("new_message"), [])
+
+    def sees(self, who, room):
+        """Can they see the game: on its page, with its chat, and over HTTP?"""
+        who.io.get_received()
+        who.emit("join_game", lobby_id=room)
+        got = {m["name"] for m in who.io.get_received()}
+        page = "game_update" in got
+        self.assertEqual("chat_history" in got, page)
+        self.assertEqual(who.http.get(f"/get_game/{room}").status_code, 200 if page else 403)
+        return page
+
+    def test_a_private_game_is_for_its_players(self):
+        ann, bob, eve = self.ann, self.bob, Client("Eve")
+        room = started_game(ann, bob, private=True)
+        self.assertTrue(self.sees(bob, room))
+        self.assertFalse(self.sees(eve, room))
+        self.assertEqual(app.test_client().get(f"/get_game/{room}").status_code, 401)
+        ann.io.get_received()
+        eve.emit("send_message", lobby_id=room, text="hi")
+        ann.emit("send_message", lobby_id=room, text="just us")
+        self.assertEqual([m["text"] for m in ann.received("new_message")], ["just us"])
+        self.assertEqual(eve.received("new_message"), [])
+        for event in ("set_door", "remove_watcher"):                        # not hers to open
+            eve.emit(event, lobby_id=room, closed=False, player_id=ann.id)
+        self.assertFalse(self.sees(eve, room))
+        bob.emit("set_door", lobby_id=room, closed=False)                   # the players can
+        self.assertTrue(self.sees(eve, room))
+
+    def test_throwing_a_watcher_out(self):
+        dan, eve, room = self.dan, Client("Eve"), self.room
+        self.assertTrue(self.sees(dan, room) and self.sees(eve, room))
+        self.ann.emit("remove_watcher", lobby_id=room, player_id=self.bob.id)      # a player is no watcher
+        self.assertEqual(self.ann.received("game_error")[-1]["msg"], "You can't remove that player")
+        self.bob.emit("remove_watcher", lobby_id=room, player_id=dan.id)
+        self.assertEqual(dan.received("game_closed")[0]["msg"], "The players removed you from this game")
+        self.assertEqual(self.ann.received("presence")[-1]["spectators"], ["Eve"])
+        current(room) and self.ann.emit("send_message", lobby_id=room, text="gone?")
+        self.assertEqual(dan.received("new_message"), [])                          # hears nothing more
+        self.assertFalse(self.sees(dan, room))
+        self.assertTrue(self.sees(eve, room))
+        listed = {c: next(x for x in c.http.get("/lobbies").get_json() if x["lobby_id"] == room)["can_enter"] for c in (dan, eve, self.ann)}
+        self.assertEqual(list(listed.values()), [False, True, True])
+
+    def test_closing_the_door_sends_every_watcher_out(self):
+        dan, eve, room = self.dan, Client("Eve"), self.room
+        self.assertTrue(self.sees(dan, room) and self.sees(eve, room))
+        self.ann.emit("set_door", lobby_id=room, closed=True)
+        for c in (dan, eve):
+            self.assertEqual(len(c.received("game_closed")), 1)
+            self.assertFalse(self.sees(c, room))
+        self.assertTrue(self.sees(self.bob, room))
+        self.assertTrue(eve.http.get(f"/lobby/{room}").get_json()["closed"])
+        self.assertFalse(self.bob.http.get(f"/lobby/{room}").get_json()["closed"])
+
+    def test_the_door_survives_a_restart(self):
+        self.sees(self.dan, self.room)
+        self.ann.emit("remove_watcher", lobby_id=self.room, player_id=self.dan.id)
+        private = started_game(self.ann, self.bob, private=True)
+        self.ann.emit("set_door", lobby_id=private, closed=False)
+        with app.app_context():
+            for room in (self.room, private):
+                server_state.active_games.pop(room), server_state.lobbies.pop(room)
+            games.restore_games()
+        self.assertFalse(self.sees(self.dan, self.room))
+        self.assertTrue(self.sees(Client("Eve"), self.room) and self.sees(self.dan, private))
 
     def test_a_player_can_play_for_an_absent_one(self):
         room = self.room

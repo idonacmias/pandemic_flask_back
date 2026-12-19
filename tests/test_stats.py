@@ -248,6 +248,11 @@ class HighScoreAndProfileTests(unittest.TestCase):
         self.assertTrue(all(p["id"] for p in games[0]["team"]))
         private = games[1]
         self.assertEqual((private["private"], private["name"], private["replay"]), (True, None, False))
+        self.assertIsNone(private["lobby_id"])                     # (whoever has it could try the game's door)
+        self.assertEqual(self.dan.http.get("/game/won-c/stats").status_code, 404)
+        self.assertEqual(self.ann.http.get("/game/won-c/stats").status_code, 200)
+        profile = self.dan.http.get(f"/player/{self.ann.id}").get_json()
+        self.assertNotIn("won-c", str(profile))
         self.assertEqual(games[0]["replay"], True)                 # over and public: anyone may watch
         mine = self.ann.http.get("/highscores").get_json()["games"][1]
         self.assertEqual((mine["name"], mine["replay"]), ("Room won-c", True))   # her own private room

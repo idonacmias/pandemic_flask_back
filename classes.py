@@ -40,6 +40,7 @@ class Lobby():
     roles : dict = field(default_factory=dict)   # player_id -> chosen role ("" = random)
     private : bool = False                       # not in the public list: join by link only
     ready : list = field(default_factory=list)   # members (not the creator) ready to start
-    banned : list = field(default_factory=list)  # removed by the creator: can't join again
+    banned : list = field(default_factory=list)  # removed (from the room, or from watching): can't come back
+    closed : bool | None = None                  # the game: only its players may see it (None: if private)
     tutorial : bool = False                      # the game shows tips for new players
     unlimited_undo : bool = False                # anyone may take back any move (lib/undo.py)

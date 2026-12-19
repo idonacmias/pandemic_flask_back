@@ -152,6 +152,11 @@ address. While someone waits for a place, players who haven't touched the page
 for 15 minutes are asked "Are you still here?"; without an answer within a
 minute their place goes to the next one (their seat in the game stays). Any request or live message over 64 KB is refused.
 
+**Watchers:** anyone logged in may watch a running game, unless the room is
+private. Any of its players can throw a watcher out (`remove_watcher`, for good)
+or close the game to all watchers (`set_door`); private games start closed, and
+their players can open them. Who is out, and the door, survive a restart.
+
 After a restart the unfinished games, the lobbies still waiting for players
 (table `waiting_lobbies`) and the undo history (rebuilt from the event log)
 all come back.

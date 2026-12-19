@@ -35,7 +35,12 @@ Any command (and undo / forecast_peek) may carry as_player: a player of the
 game who doesn't have it open - another player plays for them ("covering").
 
 Who is there (sent to the room as "presence", see server_state.presence_payload):
-  join_game / leave_game    open / close the game page (anyone may watch)
+  join_game / leave_game    open / close the game page (anyone may watch, unless
+                            removed or the door is closed: "game_closed" {msg})
+  remove_watcher            player_id: a player throws someone watching out, for
+                            good (of this game)
+  set_door                  closed: a player closes the game to watchers (those
+                            here leave) or opens it. Private games start closed
   open_seat                 player_id: a player offers an absent player's seat
   close_seat                player_id: ... and takes the offer back
   take_seat                 player_id: someone not in the game takes an offered
@@ -55,6 +60,7 @@ from classes import Lobby
 from games import load_game, record_change, broadcast_update, full_update
 from server_state import (players, lobbies, active_games, undo_stacks, chat_history, watchers,
                           open_seats, rematches, is_online, sids_of, emit_presence,
+                          game_player_ids, why_not_see,
                           store_lobby, emit_lobbies)
 
 from .game_actions import HANDLERS, SEAT_EVENTS, run_action
@@ -184,6 +190,10 @@ def register_game_events(socketio):
         if game is None or not player:
             _error("Game not found")
             return
+        why = why_not_see(lobby_id, player.player_id)
+        if why is not None:
+            emit("game_closed", {"lobby_id": lobby_id, "msg": why})
+            return
         join_room(lobby_id)
         watchers[lobby_id][request.sid] = player.player_id
         if player.player_id in open_seats[lobby_id]:     # they're back: their seat isn't free
@@ -198,6 +208,64 @@ def register_game_events(socketio):
         if watchers.get(lobby_id, {}).pop(request.sid, None) is not None:
             leave_room(lobby_id)
             emit_presence(socketio, lobby_id)
+
+    def _send_out(lobby_id, player_ids):
+        """Close the game page of these people, who are watching."""
+        for sid, player_id in list(watchers[lobby_id].items()):
+            if player_id in player_ids:
+                del watchers[lobby_id][sid]
+                leave_room(lobby_id, sid=sid)
+                socketio.emit("game_closed", {"lobby_id": lobby_id, "msg": why_not_see(lobby_id, player_id)}, to=sid)
+
+    def _keep_door(lobby_id):
+        """Who may come in, as it is now: for after a restart, and the lists."""
+        lobby = lobbies[lobby_id]
+        settings = {"banned": list(lobby.banned), "closed": lobby.closed}
+        active_games[lobby_id].update(settings)
+        try:
+            store.update_lobby(lobby_id, **settings)
+        except Exception as e:      # it holds until the server restarts
+            store.db.session.rollback()
+            print(f"[db] could not store who may watch {lobby_id}: {e}")
+        emit_presence(socketio, lobby_id)
+        emit_lobbies(socketio)
+
+    def _door_keeper(lobby_id):
+        """The player asking, if they play in this game; else None (they are told)."""
+        player = players.get(request.sid)
+        if lobby_id not in active_games or lobby_id not in lobbies or not player:
+            return _error("Game not found")
+        if player.player_id not in game_player_ids(lobby_id):
+            return _error("You can't do that")
+        return player
+
+    @socketio.on("remove_watcher")
+    def remove_watcher(data=None):
+        data = clean(data)
+        lobby_id, target = data.get("lobby_id"), data.get("player_id")
+        player = _door_keeper(lobby_id)
+        if player is None:
+            return
+        if target in game_player_ids(lobby_id) or target not in watchers[lobby_id].values():
+            return _error("You can't remove that player")
+        lobbies[lobby_id].banned.append(target)
+        _send_out(lobby_id, {target})
+        _keep_door(lobby_id)
+        print(f"[remove_watcher] {player.name} removed {target} from {lobbies[lobby_id].name}")
+
+    @socketio.on("set_door")
+    def set_door(data=None):
+        data = clean(data)
+        lobby_id = data.get("lobby_id")
+        player = _door_keeper(lobby_id)
+        if player is None:
+            return
+        lobby = lobbies[lobby_id]
+        lobby.closed = bool(data.get("closed"))
+        if lobby.closed:
+            _send_out(lobby_id, set(watchers[lobby_id].values()) - set(game_player_ids(lobby_id)))
+        _keep_door(lobby_id)
+        print(f"[set_door] {player.name}: {lobby.name} is {'closed' if lobby.closed else 'open'} to watchers")
 
     def _seat_change(data, opening):
         lobby_id = clean(data).get("lobby_id")
@@ -231,6 +299,8 @@ def register_game_events(socketio):
         seat = data.get("player_id")
         if game is None or not player:
             return _error("Game not found")
+        if why_not_see(lobby_id, player.player_id) is not None:
+            return _error("You can't do that")
         if seat not in open_seats[lobby_id] or is_online(lobby_id, seat):
             return _error("That seat isn't free")
         state = game["game_state"]
@@ -279,7 +349,8 @@ def register_game_events(socketio):
             lobbies[room] = Lobby(room, game["name"], player.player_id, player.name, [],
                                   game["difficulty"], game["max_num_players"], game["multi_role"],
                                   private=bool(game.get("private")), tutorial=bool(game.get("tutorial")),
-                                  unlimited_undo=bool(game.get("unlimited_undo")))
+                                  unlimited_undo=bool(game.get("unlimited_undo")),
+                                  banned=list(game.get("banned") or []), closed=game.get("closed"))
             rematches[lobby_id] = room
             store_lobby(room)
             emit_lobbies(socketio)

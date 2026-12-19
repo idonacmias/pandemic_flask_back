@@ -139,7 +139,7 @@ def public_game(game):
     the draw piles and the random seed). Always send this, never `game`."""
     state = game["game_state"]
     current = state["players"][state["current_player"]]["id"] if state.get("players") else None
-    return {**game, "game_state": public_view(state),
+    return {**{k: v for k, v in game.items() if k not in ("banned", "closed")}, "game_state": public_view(state),
             "undo": undo_stacks.public(game["lobby_id"]),
             # where the current player can move: the map highlights these
             "moves": move_options(state, current) if current else {}}

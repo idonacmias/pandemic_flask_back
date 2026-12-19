@@ -9,9 +9,10 @@ from flask import jsonify, redirect, request
 import db as store
 from lib import account_mail, capacity, google_login
 from games import get_game, public_game
-from lib.locking import locked
+from lib.locking import STATE_LOCK, locked
 from replay import replay_response
-from server_state import cookie_player, lobbies_payload, lobbies, active_games
+from server_state import (cookie_player, lobbies_payload, lobbies, active_games, game_player_ids, is_closed,
+                          why_not_see)
 
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE") == "1"
 GOOGLE_COOKIE = "pandemic_google"      # state, PKCE verifier and where to go back, while at Google
@@ -297,7 +298,9 @@ def register_routes(app):
         player = cookie_player()
         return jsonify({"id": lobby_id, "name": lobby.name, "started": lobby_id in active_games,
                         "member": bool(player and player.id in lobby.members),
-                        "banned": bool(player and player.id in lobby.banned)})
+                        "banned": bool(player and player.id in lobby.banned),
+                        "closed": lobby_id in active_games and is_closed(lobby)
+                                  and not (player and player.id in game_player_ids(lobby_id))})
 
     def _member_record(game_id):
         """(record, None) for a game of the logged-in player, else (None, error response)."""
@@ -381,9 +384,15 @@ def register_routes(app):
     def http_game_stats(game_id):
         """The statistics of a finished game (the game-over screen), for any
         logged-in player: once a game is over there is nothing secret in them,
-        and its spectators saw it end too."""
-        if cookie_player() is None:
+        and its spectators saw it end too. A private game's: for its players,
+        and for who they let watch."""
+        player = cookie_player()
+        if player is None:
             return jsonify({"error": "Not logged in"}), 401
+        if not store.may_see_stats(game_id, player.id):
+            with STATE_LOCK:
+                if game_id not in active_games or why_not_see(game_id, player.id):
+                    return jsonify({"error": "Game not found"}), 404
         stats = store.game_stats(game_id)
         if stats is None:
             record = store.db.session.get(store.GameRecordModel, game_id)
@@ -399,6 +408,13 @@ def register_routes(app):
     @app.route("/get_game/<string:lob_id>", methods=["GET"])
     @locked
     def get_game_route(lob_id):
+        """A running game, for those who may see it on the game page."""
+        player = cookie_player()
+        if player is None:
+            return jsonify({"error": "Not logged in"}), 401
+        why = why_not_see(lob_id, player.id)
+        if why is not None:
+            return jsonify({"error": why}), 404 if why == "Game not found" else 403
         game = get_game(lob_id)
         if game is None:
             return jsonify({"error": "Game not found"}), 404

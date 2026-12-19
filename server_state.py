@@ -66,6 +66,8 @@ def lobbies_payload(player_id=None):
         )
         lobby_dict["creator_name"] = creator.name if creator else None
         lobby_dict["started"] = lobby.lobby_id in active_games
+        # may this player open the running game (to play, or to watch)?
+        lobby_dict["can_enter"] = lobby_dict["started"] and why_not_see(lobby.lobby_id, player_id) is None
         result.append(lobby_dict)
     return result
 
@@ -118,6 +120,27 @@ open_seats = defaultdict(list)  # lobby id -> seats (player ids) a newcomer may 
 rematches = {}                  # finished game's lobby id -> the new room's id
 
 
+def is_closed(lobby):
+    """Is the lobby's game closed to watchers? Private ones are, until the
+    players open the door."""
+    return bool(lobby.private if lobby.closed is None else lobby.closed)
+
+
+def why_not_see(lobby_id, player_id):
+    """Why this player may not see a running (or just finished) game, or None.
+    Its players always may."""
+    if player_id in game_player_ids(lobby_id):
+        return None
+    lobby = lobbies.get(lobby_id)
+    if lobby is None or player_id is None:
+        return "Game not found"
+    if player_id in lobby.banned:
+        return "The players removed you from this game"
+    if is_closed(lobby):
+        return "Only the players can see this game"
+    return None
+
+
 def game_player_ids(lobby_id):
     game = active_games.get(lobby_id)
     return [p["id"] for p in game["game_state"]["players"]] if game else []
@@ -131,11 +154,13 @@ def is_online(lobby_id, player_id):
 def presence_payload(lobby_id):
     seats = game_player_ids(lobby_id)
     names = {p.player_id: p.name for p in players.values()}
-    spectators = sorted({names.get(pid, "?") for pid in watchers[lobby_id].values() if pid not in seats})
+    watching = sorted({(names.get(pid, "?"), pid) for pid in watchers[lobby_id].values() if pid not in seats})
     return {
         "lobby_id": lobby_id,
         "online": [pid for pid in seats if is_online(lobby_id, pid)],
-        "spectators": spectators,
+        "spectators": [name for name, _ in watching],
+        "watchers": [{"id": pid, "name": name} for name, pid in watching],
+        "closed": lobby_id in lobbies and is_closed(lobbies[lobby_id]),
         "open_seats": [pid for pid in open_seats[lobby_id] if pid in seats],
         "rematch": rematches.get(lobby_id) if rematches.get(lobby_id) in lobbies else None,
     }

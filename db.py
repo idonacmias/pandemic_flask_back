@@ -847,12 +847,12 @@ def _played_in(game_id, player_id):
 
 def _game_row(stats_row, viewer_id=None):
     """A finished game in a list: what the high scores and profiles show.
-    A private room's name only for its own players; the replay while the
+    A private room's name and id only for its own players; the replay while the
     game's record is kept (cleanup_old_games) and the viewer may watch it."""
     record = db.session.get(GameRecordModel, stats_row.lobby_id)
     own = _played_in(stats_row.lobby_id, viewer_id)
     return {
-        "lobby_id": stats_row.lobby_id,
+        "lobby_id": stats_row.lobby_id if (own or not stats_row.private) else None,      # (a key to the game)
         "name": stats_row.name if (own or not stats_row.private) else None,
         "private": stats_row.private,
         "status": stats_row.status,
@@ -867,6 +867,23 @@ def _game_row(stats_row, viewer_id=None):
         "team": _team(stats_row.stats),
         "replay": record is not None and viewer_id is not None and can_watch(record, viewer_id),
     }
+
+
+def update_lobby(lobby_id, **settings):
+    """Change lobby fields of a started game's record (they survive a restart)."""
+    record = db.session.get(GameRecordModel, lobby_id)
+    if record is not None:
+        record.lobby = {**record.lobby, **settings}
+        db.session.commit()
+
+
+def may_see_stats(game_id, player_id):
+    """A private game's statistics are its players' only."""
+    stats_row = db.session.get(GameStatsModel, game_id)
+    if stats_row is not None:
+        return not stats_row.private or _played_in(game_id, player_id) or is_member(game_id, player_id)
+    record = db.session.get(GameRecordModel, game_id)
+    return record is not None and can_watch(record, player_id)
 
 
 def can_watch(record, player_id):
@@ -914,7 +931,7 @@ def player_profile(player_id, viewer_id=None, recent=20):
         d["played"] += 1
         d["won"] += stats_row.status == "won"
         if stats_row.score is not None and not stats_row.unlimited_undo and (best is None or stats_row.score > best["score"]):
-            best = {"score": stats_row.score, "lobby_id": stats_row.lobby_id}
+            best = {"score": stats_row.score, "lobby_id": _game_row(stats_row, viewer_id)["lobby_id"]}
         if len(games) < recent:
             games.append({**_game_row(stats_row, viewer_id), "role": seat["role"] if seat else None})
     wins = sum(1 for s in rows if s.status == "won")
