@@ -204,11 +204,17 @@ class GameStatsModel(db.Model):
     score = db.Column(db.Integer, index=True)                        # won games only
     difficulty = db.Column(db.Integer, index=True)                   # epidemic cards
     player_count = db.Column(db.Integer)
+    multi_role = db.Column(db.Boolean)                               # the room's settings
+    unlimited_undo = db.Column(db.Boolean)                           # (None: not known, an old game
+    tutorial = db.Column(db.Boolean)                                 #  whose record is gone)
     turns = db.Column(db.Integer)
     outbreaks = db.Column(db.Integer)
     duration_seconds = db.Column(db.Integer)
     finished_at = db.Column(db.DateTime(timezone=True), index=True)
     stats = db.Column(db.JSON, nullable=False)
+
+
+STATS_SETTINGS = ("multi_role", "unlimited_undo", "tutorial")     # the high scores have a list for each
 
 
 class StatsMemberModel(db.Model):
@@ -758,11 +764,17 @@ def save_game_stats(record):
     row.stats = stats
     row.name = record.name
     row.private = bool((record.lobby or {}).get("private"))
+    _copy_settings(row, record)
     db.session.add(row)
     db.session.flush()
     _copy_members(record.lobby_id)
     db.session.commit()
     return stats
+
+
+def _copy_settings(row, record):
+    for name in STATS_SETTINGS:
+        setattr(row, name, bool((record.lobby or {}).get(name)))
 
 
 def _copy_members(game_id):
@@ -789,6 +801,10 @@ def backfill_game_stats():
         if not all("id" in seat for seat in row.stats.get("players", [])):
             continue
         have.add(row.lobby_id)
+        if row.multi_role is None:                               # saved before the settings were
+            record = db.session.get(GameRecordModel, row.lobby_id)
+            if record is not None:
+                _copy_settings(row, record)
         if row.stats.get("score_version") != SCORE_VERSION:      # scored with an older formula
             row.stats = rescore(dict(row.stats))
             row.score = row.stats["score"]
@@ -830,6 +846,7 @@ def _game_row(stats_row, viewer_id=None):
         "score": stats_row.score,
         "difficulty": stats_row.difficulty,
         "player_count": stats_row.player_count,
+        **{name: getattr(stats_row, name) for name in STATS_SETTINGS},
         "turns": stats_row.turns,
         "outbreaks": stats_row.outbreaks,
         "duration_seconds": stats_row.duration_seconds,
@@ -847,13 +864,16 @@ def can_watch(record, player_id):
     return record.status != "playing" and not (record.lobby or {}).get("private")
 
 
-def high_scores(difficulty=None, player_count=None, limit=20, viewer_id=None):
-    """The best won games: highest score first, the earlier on a tie."""
+def high_scores(difficulty=None, player_count=None, limit=20, viewer_id=None, settings=None):
+    """The best won games: highest score first, the earlier on a tie. All of
+    them, or the list of some settings ({"unlimited_undo": False, ...})."""
     q = GameStatsModel.query.filter(GameStatsModel.status == "won", GameStatsModel.score.isnot(None))
     if difficulty:
         q = q.filter(GameStatsModel.difficulty == difficulty)
     if player_count:
         q = q.filter(GameStatsModel.player_count == player_count)
+    for name, value in (settings or {}).items():
+        q = q.filter(getattr(GameStatsModel, name).is_(value))
     rows = q.order_by(GameStatsModel.score.desc(), GameStatsModel.finished_at.asc()).limit(limit).all()
     return [{**_game_row(row, viewer_id), "rank": rank} for rank, row in enumerate(rows, start=1)]
 

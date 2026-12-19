@@ -235,6 +235,8 @@ class HighScoreAndProfileTests(unittest.TestCase):
                     lobby_id=gid, name=f"Room {gid}", private=private,
                     status="won", score=score, difficulty=difficulty, player_count=2,
                     turns=real_stats.turns, outbreaks=real_stats.outbreaks,
+                    multi_role=gid == "won-a", unlimited_undo=gid != "won-a",
+                    tutorial=None if gid == "won-c" else False,              # (None: not known)
                     finished_at=real_stats.finished_at, stats=stats))
                 store.db.session.flush()
                 store.db.session.add(store.StatsMemberModel(game_id=gid, player_id=cls.ann.id))
@@ -255,6 +257,36 @@ class HighScoreAndProfileTests(unittest.TestCase):
         self.assertEqual(self.dan.http.get("/highscores?players=3").get_json()["games"], [])
         self.assertEqual(len(self.dan.http.get("/highscores?limit=1").get_json()["games"]), 1)
         self.assertEqual(app.test_client().get("/highscores").status_code, 401)
+
+    def test_a_list_for_every_setting(self):
+        def scores(query):
+            games = self.dan.http.get(f"/highscores?{query}").get_json()["games"]
+            self.assertEqual([g["rank"] for g in games], list(range(1, len(games) + 1)))     # ranked in its own list
+            return [g["score"] for g in games]
+        self.assertEqual(scores(""), [900, 800, 700])
+        self.assertEqual(scores("unlimited_undo=1"), [900, 800])
+        self.assertEqual(scores("unlimited_undo=0"), [700])
+        self.assertEqual(scores("multi_role=1"), [700])
+        self.assertEqual(scores("multi_role=0&difficulty=6"), [900, 800])
+        self.assertEqual(scores("tutorial=0"), [900, 700])         # not known: in the full list only
+        self.assertEqual(scores("tutorial=1"), [])
+        self.assertEqual(scores("tutorial=x&multi_role=7"), [900, 800, 700])      # nonsense: ignored
+        first = self.dan.http.get("/highscores").get_json()["games"][0]
+        self.assertEqual((first["multi_role"], first["unlimited_undo"], first["tutorial"]), (False, True, False))
+
+    def test_settings_saved_and_backfilled(self):
+        with app.app_context():
+            row = lambda: store.db.session.get(store.GameStatsModel, self.room)   # noqa: E731
+            record = store.db.session.get(store.GameRecordModel, self.room)
+            self.assertEqual((row().multi_role, row().unlimited_undo, row().tutorial), (False, False, False))
+            lobby = record.lobby
+            record.lobby = {**lobby, "unlimited_undo": True}
+            row().multi_role = row().unlimited_undo = row().tutorial = None        # saved before the columns
+            store.db.session.commit()
+            store.backfill_game_stats()
+            self.assertEqual((row().multi_role, row().unlimited_undo, row().tutorial), (False, True, False))
+            record.lobby, row().unlimited_undo = lobby, False
+            store.db.session.commit()
 
     def test_profile(self):
         me = self.ann.http.get("/player/me").get_json()
