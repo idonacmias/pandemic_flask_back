@@ -307,7 +307,7 @@ def register_routes(app):
     @app.route("/highscores", methods=["GET"])
     def http_high_scores():
         """The best won games of a bracket (db.BRACKETS).
-        ?bracket=classic|multi_role|unlimited_undo &difficulty=4|5|6 &players=2|3|4 &limit=1..100"""
+        ?bracket=classic|multi_role|unlimited_undo &difficulty=4|5|6 &players=1|2|3|4 &limit=1..100"""
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
@@ -318,7 +318,7 @@ def register_routes(app):
         if bracket not in store.BRACKETS:
             return jsonify({"error": "No such high-score list"}), 404
         limit = min(max(request.args.get("limit", default=20, type=int), 1), 100)
-        return jsonify({"games": store.high_scores(number("difficulty", (4, 5, 6)), number("players", (2, 3, 4)),
+        return jsonify({"games": store.high_scores(number("difficulty", (4, 5, 6)), number("players", (1, 2, 3, 4)),
                                                    limit, viewer_id=player.id, bracket=bracket)})
 
     @app.route("/player/<string:player_id>", methods=["GET"])

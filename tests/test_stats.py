@@ -253,7 +253,9 @@ class HighScoreAndProfileTests(unittest.TestCase):
         self.assertEqual((mine["name"], mine["replay"]), ("Room won-c", True))   # her own private room
         only5 = self.dan.http.get("/highscores?difficulty=5").get_json()["games"]
         self.assertEqual([g["lobby_id"] for g in only5], ["won-a"])
-        self.assertEqual(self.dan.http.get("/highscores?players=3").get_json()["games"], [])
+        for count in (1, 3, 4):                                    # a list for every team size
+            self.assertEqual(self.dan.http.get(f"/highscores?players={count}").get_json()["games"], [])
+        self.assertEqual(len(self.dan.http.get("/highscores?players=2").get_json()["games"]), 3)
         self.assertEqual(len(self.dan.http.get("/highscores?limit=1").get_json()["games"]), 1)
         self.assertEqual(app.test_client().get("/highscores").status_code, 401)
 
