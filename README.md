@@ -147,7 +147,10 @@ chat messages up to 200 characters, at most 5 per 10 seconds, members only.
 **Places** (`lib/capacity.py`): at most `MAX_PLAYERS` (30) players are connected
 at once, each in up to 4 tabs, and only with a login. The others see "Sorry, we
 are full" and get in once there is a place. A dropped connection keeps its
-place for a minute. Any request or live message over 64 KB is refused.
+place for a minute. At most `PLAYERS_PER_ADDRESS` (5) come from one internet
+address. While someone waits for a place, players who haven't touched the page
+for 15 minutes are asked "Are you still here?"; without an answer within a
+minute their place goes to the next one (their seat in the game stays). Any request or live message over 64 KB is refused.
 
 After a restart the unfinished games, the lobbies still waiting for players
 (table `waiting_lobbies`) and the undo history (rebuilt from the event log)

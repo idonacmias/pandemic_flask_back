@@ -18,6 +18,7 @@ Settings (environment variables):
                     (lib/serve_front.py; set in the Dockerfile)
   RENDER_EXTERNAL_URL  (set by Render) the default for FRONTEND_ORIGINS
   MAX_PLAYERS       players connected at once (30; lib/capacity.py)
+  PLAYERS_PER_ADDRESS   of them, from one internet address (5)
   PORT, THREADS     the production server (gunicorn.conf.py)
   BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
   SMTP_PORT, MAIL_MODE
@@ -91,6 +92,7 @@ def create_app():
         restore_games()        # (deletes old games first: games.cleanup_old_games)
     forget_absent_players(app, socketio)
     cleanup_every_day(app, socketio)
+    capacity.look_around_often(socketio, capacity.places)
 
     return app, socketio
 

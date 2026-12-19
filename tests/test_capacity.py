@@ -21,9 +21,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import simple_websocket  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
-from app import app  # noqa: E402
+from app import app, socketio  # noqa: E402
 from lib import capacity  # noqa: E402
-from lib.capacity import FULL, NO_LOGIN, TOO_MANY_TABS, Places  # noqa: E402
+from lib.capacity import FULL, FULL_ADDRESS, NO_LOGIN, TOO_MANY_TABS, Places  # noqa: E402
 
 
 class PlacesTest(unittest.TestCase):
@@ -74,10 +74,76 @@ class PlacesTest(unittest.TestCase):
         self.assertIsNone(self.places.enter("c2", "ann"))
         self.assertIsNone(self.places.enter("c3", "bob"))
 
+    def test_players_from_one_address(self):
+        places = Places(max_players=10, per_address=2, clock=lambda: self.now)
+        self.assertIsNone(places.enter("c1", "ann", "1.1.1.1"))
+        self.assertIsNone(places.enter("c2", "bob", "1.1.1.1"))
+        self.assertEqual(places.enter("c3", "cat", "1.1.1.1"), FULL_ADDRESS)
+        self.assertIsNone(places.enter("c4", "bob", "1.1.1.1"))      # bob again
+        self.assertIsNone(places.enter("c5", "cat", "2.2.2.2"))
+        self.assertIsNone(places.enter("c6", "dan", "2001:db8:1:1::1"))
+        self.assertIsNone(places.enter("c7", "eve", "2001:db8:1:1::2"))
+        self.assertEqual(places.enter("c8", "fay", "2001:db8:1:1:9::3"), FULL_ADDRESS)     # the same home
+        self.assertIsNone(places.enter("c9", "fay", "2001:db8:1:2::1"))
+
+
+class IdleTest(unittest.TestCase):
+    """Ann has been away the longest, then Bob; two places, both taken."""
+    def setUp(self):
+        self.now = 0
+        self.places = Places(max_players=2, keep=60, idle_after=900, answer_in=60, clock=lambda: self.now)
+        self.places.enter("a", "ann")
+        self.now = 10
+        self.places.enter("b", "bob")
+
+    def look_at(self, now, waiting=()):
+        self.now = now
+        for player in waiting:
+            self.assertEqual(self.places.enter("new", player), FULL)
+        return self.places.look_around()
+
+    def test_nobody_is_asked_while_nobody_waits(self):
+        self.assertEqual(self.look_at(5000), ([], []))
+
+    def test_nobody_is_asked_before_15_minutes(self):
+        self.assertEqual(self.look_at(899, ["cat"]), ([], []))
+
+    def test_the_longest_away_is_asked_then_loses_the_place(self):
+        self.assertEqual(self.look_at(1000, ["cat"]), (["a"], []))
+        self.assertEqual(self.look_at(1030, ["cat"]), ([], []))       # (still time to answer, and Bob isn't needed)
+        self.assertEqual(self.look_at(1060, ["cat"]), ([], ["a"]))
+        self.assertIsNone(self.places.enter("c", "cat"))
+        self.assertEqual(self.places.refusal("ann"), FULL)
+
+    def test_an_answer_keeps_the_place(self):
+        self.look_at(1000, ["cat"])
+        self.places.active("a")
+        self.assertEqual(self.look_at(1060, ["cat"]), (["b"], []))    # Bob is asked instead
+        self.places.active("b")
+        self.assertEqual(self.look_at(1120, ["cat"]), ([], []))
+
+    def test_as_many_are_asked_as_are_waiting(self):
+        self.assertEqual(self.look_at(1000, ["cat", "dan", "eve"]), (["a", "b"], []))
+
+    def test_they_stay_if_the_one_waiting_gave_up(self):
+        self.look_at(1000, ["cat"])
+        self.assertEqual(self.look_at(1060), ([], []))
+        self.assertIsNone(self.places.refusal("ann"))
+
+    def test_a_page_that_reconnects_by_itself_is_still_away(self):
+        self.places.leave("a")
+        self.now = 30
+        self.places.enter("a2", "ann")
+        self.assertEqual(self.look_at(905, ["cat"]), (["a2"], []))
+
 
 class RealServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The other tests' fake clients (socketio.test_client) replace how this
+        # process's server sends: real connections need the real way back.
+        cls.fakes = {name: vars(socketio.server).pop(name) for name in ("_send_packet", "_send_eio_packet")
+                     if name in vars(socketio.server)}
         cls.server = make_server("127.0.0.1", 0, app, threaded=True)
         cls.server.daemon_threads = True
         cls.at = f"127.0.0.1:{cls.server.server_port}"
@@ -86,6 +152,7 @@ class RealServerTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        vars(socketio.server).update(cls.fakes)
 
     def setUp(self):
         capacity.places.__init__(max_players=2, tabs=2, keep=0)
@@ -137,13 +204,30 @@ class RealServerTest(unittest.TestCase):
         self.assertTrue(first)
         self.assertTrue(self.connect(bob))
         self.assertFalse(self.connect(cat))
-        self.assertEqual(self.ask("/connection", cookie=cat)[1], {"error": FULL, "max_players": 2})
+        self.assertEqual(self.ask("/connection", cookie=cat)[1], {"error": FULL, "max_players": 2, "per_address": 5})
         first.close()
         for _ in range(50):
             if self.ask("/connection", cookie=cat)[1]["error"] is None:
                 break
             time.sleep(0.1)
         self.assertTrue(self.connect(cat))
+
+    def test_someone_away_is_asked_and_makes_room(self):
+        capacity.places.__init__(max_players=1, keep=0, idle_after=0, answer_in=0)
+        ann, bob = self.guest("Ann"), self.guest("Bob")
+        ws = self.connect(ann)
+        ws.send("40")
+        ws.receive(timeout=5)
+        self.assertFalse(self.connect(bob))
+        capacity.free_idle_places(socketio, capacity.places)          # asked
+        capacity.free_idle_places(socketio, capacity.places)          # no answer
+        heard = []
+        with self.assertRaises(simple_websocket.ConnectionClosed):
+            for _ in range(10):
+                heard.append(ws.receive(timeout=2))
+        self.assertTrue([m for m in heard if m and "still_here" in m])
+        self.assertTrue([m for m in heard if m and "place_given" in m])
+        self.assertTrue(self.connect(bob))
 
     def test_a_large_request_is_refused(self):
         status, answer, _ = self.ask("/login", {"name": "x" * 100_000})

@@ -126,10 +126,12 @@ def register_routes(app):
     @app.route("/connection", methods=["GET"])
     def http_connection():
         """Why this browser's live connection is refused now (lib/capacity.py),
-        or null: {error, max_players}."""
+        or null: {error, max_players, per_address}."""
         player = cookie_player()
-        return jsonify({"error": capacity.places.refusal(player.id if player else None),
-                        "max_players": capacity.places.max_players})
+        return jsonify({"error": capacity.places.refusal(player.id if player else None,
+                                                                 request.remote_addr),
+                        "max_players": capacity.places.max_players,
+                        "per_address": capacity.places.per_address})
 
     @app.route("/me", methods=["GET"])
     def http_me():
