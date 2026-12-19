@@ -115,7 +115,7 @@ def restore_games():
         lobbies[lobby_id] = Lobby(**{k: v for k, v in game.items() if k in lobby_fields})
         try:            # what could be undone before the restart still can
             undo_stacks.rebuild(lobby_id, store.game_history(
-                store.db.session.get(store.GameRecordModel, lobby_id)))
+                store.db.session.get(store.GameRecordModel, lobby_id)), bool(game.get("unlimited_undo")))
         except LookupError as e:
             print(f"[db] no undo history for {lobby_id}: {e}")
     print(f"[db] restored {len(active_games)} unfinished game(s)")

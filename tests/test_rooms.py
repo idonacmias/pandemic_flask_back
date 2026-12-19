@@ -310,6 +310,55 @@ class TableTests(unittest.TestCase):
             record = store.db.session.get(store.GameRecordModel, room)
             self.assertEqual(record.last_seq, 0)                    # and nothing recorded
 
+    def test_unlimited_undo_rooms(self):
+        """The option reaches the list, the room, the game and a rematch; the
+        other player takes back a whole turn, also after a restart."""
+        import copy
+        ann, bob = self.ann, self.bob
+        ann.emit("create_lobby", name="Back", difficulty=4, max_player=2, unlimited_undo=True)
+        room = ann.received("lobby_created")[0]["id"]
+        self.assertTrue(next(lob for lob in bob.http.get("/lobbies").get_json() if lob["lobby_id"] == room)["unlimited_undo"])
+        ann.emit("join_lobby", lobby_id=room)
+        self.assertTrue(ann.received("room_state")[-1]["unlimited_undo"])
+        bob.emit("join_lobby", lobby_id=room)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        ann.emit("start_game", lobby_id=room)
+        for c in (ann, bob):
+            c.emit("join_game", lobby_id=room)
+            c.io.get_received()
+        start = copy.deepcopy(state(room))
+        first, other = (ann, bob) if current(room)["id"] == ann.id else (bob, ann)
+        moves = 0
+        first.emit("pass_turn", lobby_id=room)
+        while state(room)["turn_number"] == 1 and moves < 20:
+            moves += 1
+            s = state(room)
+            if s["phase"] == "discard":
+                who = ann if s["pending_discard"] == ann.id else bob
+                who.emit("discard_card", lobby_id=room, card=next(p for p in s["players"] if p["id"] == who.id)["hand"][0]["name"])
+            elif s["phase"] == "epidemic_pause":
+                first.emit("continue_drawing", lobby_id=room)
+            else:
+                first.emit("infect_cities", lobby_id=room)
+        self.assertEqual(state(room)["turn_number"], 2)
+        with app.app_context():
+            for table in (server_state.active_games, server_state.lobbies):
+                table.pop(room)
+            games.restore_games()
+        self.dan.emit("undo", lobby_id=room)                        # not a player
+        self.assertEqual(state(room)["turn_number"], 2)
+        for _ in range(moves + 1):
+            other.emit("undo", lobby_id=room)
+        self.assertEqual({**state(room), "log": 0}, {**start, "log": 0})
+        self.assertEqual(other.received("game_error"), [])
+        other.emit("undo", lobby_id=room)
+        self.assertIn("nothing to undo", other.received("game_error")[0]["msg"])
+        with app.app_context():
+            self.assertEqual(verify_record(store.db.session.get(store.GameRecordModel, room))[1], [])
+        state(room)["status"] = "lost"
+        ann.emit("rematch", lobby_id=room)
+        self.assertTrue(server_state.lobbies[ann.received("rematch_room")[0]["room"]].unlimited_undo)
+
     def test_tutorial_rooms(self):
         """The tutorial option reaches the lobby list, the room, the game and a rematch."""
         ann, bob = self.ann, self.bob

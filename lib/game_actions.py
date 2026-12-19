@@ -60,6 +60,7 @@ HANDLERS = {
     "infect_cities": lambda s, p, d: rules.infect_cities(s, p),
     "discard_card": lambda s, p, d: rules.discard_card(s, p, _text(d, "card")),
     "play_event": _play_event,
+    "arrange_forecast": lambda s, p, d: rules.arrange_forecast(s, p, _texts(d, "order")),
     # not an action: someone new takes the seat of a player who left
     # (sent by the newcomer, so not registered like the others: see game_events)
     "take_seat": lambda s, p, d: rules.take_seat(s, p, _text(d, "seat"), _text(d, "name") or "?"),

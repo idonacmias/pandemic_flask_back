@@ -457,14 +457,39 @@ class SecrecyTests(unittest.TestCase):
     def test_forecast_peek(self):
         s = new_state()
         setup_turn(s)
-        with self.assertRaises(IllegalMove):                       # no Forecast card
-            g.forecast_peek(s, "p0")
         s["players"][1]["hand"] = [{"name": g.FORECAST, "type": g.EVENT, "color": None}]
-        top = g.forecast_peek(s, "p1")                              # not p1's turn: still fine
-        self.assertEqual([c["name"] for c in top], [c["name"] for c in s["infection_cards"][:6]])
-        s["phase"] = g.INFECT
-        with self.assertRaises(IllegalMove):                       # events not allowed now
+        with self.assertRaises(IllegalMove):                       # holding the card isn't enough
             g.forecast_peek(s, "p1")
+        g.play_event(s, "p1", g.FORECAST)                          # not p1's turn: still fine
+        self.assertEqual(s["players"][1]["hand"], [])              # used up, whatever comes next
+        top = [c["name"] for c in g.forecast_peek(s, "p1")]
+        self.assertEqual(top, [c["name"] for c in s["infection_cards"][:6]])
+        with self.assertRaises(IllegalMove):                       # only p1 sees them
+            g.forecast_peek(s, "p0")
+        before = copy.deepcopy(s)
+        for refused in (lambda: g.move_player(s, "p0", "Chicago"), lambda: g.pass_turn(s, "p0"),
+                        lambda: g.arrange_forecast(s, "p0", top), lambda: g.arrange_forecast(s, "p1", top[:5]),
+                        lambda: g.arrange_forecast(s, "p1", None)):
+            with self.assertRaises(IllegalMove):                   # the game waits for p1
+                refused()
+        self.assertEqual(s, before)
+        self.assertEqual(g.move_options(s, "p0"), {})
+        g.arrange_forecast(s, "p1", top[::-1])
+        self.assertEqual([c["name"] for c in s["infection_cards"][:6]], top[::-1])
+        g.move_player(s, "p0", "Chicago")                          # and goes on
+        with self.assertRaises(IllegalMove):
+            g.forecast_peek(s, "p1")
+
+    def test_forecast_played_to_get_down_to_the_hand_limit(self):
+        s = new_state()
+        p = setup_turn(s, hand=["Chicago", "Montreal", "New York", "Washington", "London", "Paris", "Essen"])
+        p["hand"].append({"name": g.FORECAST, "type": g.EVENT, "color": None})
+        s.update(phase=g.DISCARD, pending_discard="p0", resume_phase=g.ACTIONS, actions_left=0)
+        deck = len(s["player_cards"])
+        g.play_event(s, "p0", g.FORECAST)
+        self.assertEqual(len(s["player_cards"]), deck)             # nothing is drawn before it's arranged
+        g.arrange_forecast(s, "p0", [c["name"] for c in s["infection_cards"][:6]])
+        self.assertEqual(len(s["player_cards"]), deck - 2)
 
 
 class RandomPlayTests(unittest.TestCase):
@@ -502,6 +527,9 @@ class RandomPlayTests(unittest.TestCase):
             self.assertTrue(all(len(p["hand"]) <= g.HAND_LIMIT for p in s["players"]))
 
     def _random_step(self, s, rng):
+        if s.get("pending_forecast"):
+            g.arrange_forecast(s, s["pending_forecast"], [c["name"] for c in s["infection_cards"][:6]][::-1])
+            return
         if s["phase"] == g.DISCARD:
             p = g._get_player(s, s["pending_discard"])
             g.discard_card(s, p["id"], rng.choice(p["hand"])["name"])

@@ -108,9 +108,17 @@ actions, last one first, until something secret is revealed. Moves, building,
 treating, sharing, curing, storing an event, event cards except Forecast, and
 discarding down to 7 during the actions can be undone. Ending the actions (cards
 are drawn), infecting, answering a Dispatcher request and the end of the game
-clear the undo history. The history is kept in memory and rebuilt from the
+clear the undo history. In a room with the option **unlimited undo** any player
+can take back any command, step by step, also drawn cards, infections and other
+players' turns; only a seat changing hands and the end of the game can't be
+undone. The history is kept in memory and rebuilt from the
 event log when the server starts. An undo is stored in the event log as an
 `undo` event, so nothing is ever deleted from the recorded game.
+
+**Forecast** takes two commands: `play_event` uses the card up, then the game
+waits until its player has put the 6 cards back (`forecast_peek`,
+`arrange_forecast`). With unlimited undo, undoing these gives back the original
+order, then the card.
 
 **Replay** (`GET /replay/<game_id>`, only for the game's players): the first
 state plus the changes of every event, all through `public_view`, so the draw

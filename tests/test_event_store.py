@@ -21,6 +21,10 @@ def cities():
 
 def random_command(state, rng):
     """A random (event, player_id, data) - legal or not."""
+    if state.get("pending_forecast"):
+        order = [c["name"] for c in state["infection_cards"][:6]]
+        rng.shuffle(order)
+        return "arrange_forecast", state["pending_forecast"], {"order": order}
     if state["phase"] == g.DISCARD:
         p = next(p for p in state["players"] if p["id"] == state["pending_discard"])
         return "discard_card", p["id"], {"card": rng.choice(p["hand"])["name"]}

@@ -23,10 +23,12 @@ Events (payload fields besides lobby_id):
   continue_drawing          -             (after the event window between two epidemics)
   infect_cities             -             (end of turn)
   discard_card              card          (hand limit)
-  undo                      -             (take back your last action, see lib/undo.py)
-  forecast_peek             -             (answered only to the asker with "forecast_cards":
-                                           the top 6 infection cards; needs the Forecast card)
-  play_event                card, city?, pawn_id?, infection_card?, order?, remove_city?
+  undo                      -             (take back your last action, or with the room's
+                                           unlimited_undo anyone's: see lib/undo.py)
+  forecast_peek             -             (answered only to the asker with "forecast_cards": the
+                                           top 6 infection cards; after playing Forecast)
+  arrange_forecast          order         (their new order: the game waits for it)
+  play_event                card, city?, pawn_id?, infection_card?, remove_city?
                             (only in the action phase, or between two epidemics drawn in a row)
 
 Any command (and undo / forecast_peek) may carry as_player: a player of the
@@ -124,7 +126,8 @@ def register_game_events(socketio):
             print(f"[{name}] {player.name}: {state['log'][0] if state['log'] else ''}")
             _sync_player_objects(state)
             record_change(game, name, acting_id, payload, before)
-            undo_stacks.record(lobby_id, game["seq"], name, acting_id, payload, before, state)
+            undo_stacks.record(lobby_id, game["seq"], name, acting_id, payload, before, state,
+                               unlimited=bool(game.get("unlimited_undo")))
             broadcast_update(socketio, game)
             if was_playing and state["status"] != "playing":
                 socketio.emit("game_over", {"status": state["status"],
@@ -275,7 +278,8 @@ def register_game_events(socketio):
             room = str(uuid.uuid4())
             lobbies[room] = Lobby(room, game["name"], player.player_id, player.name, [],
                                   game["difficulty"], game["max_num_players"], game["multi_role"],
-                                  private=bool(game.get("private")), tutorial=bool(game.get("tutorial")))
+                                  private=bool(game.get("private")), tutorial=bool(game.get("tutorial")),
+                                  unlimited_undo=bool(game.get("unlimited_undo")))
             rematches[lobby_id] = room
             store_lobby(room)
             emit_lobbies(socketio)
@@ -295,7 +299,7 @@ def register_game_events(socketio):
             return
         try:
             acting_id, acting_name = _acting_for(game["game_state"], lobby_id, player, data)
-            entry, restored = undo_stacks.pop(lobby_id, acting_id, acting_name)
+            entry, restored = undo_stacks.pop(lobby_id, acting_id, acting_name, game["game_state"])
         except IllegalMove as e:
             _error(str(e))
             return
@@ -308,7 +312,7 @@ def register_game_events(socketio):
 
     @socketio.on("forecast_peek")
     def on_forecast_peek(data=None):
-        """Only to the asking player, holding Forecast: the top 6 infection cards."""
+        """Only to the player who has just played Forecast: the top 6 infection cards."""
         data = clean(data)
         game = active_games.get(data.get("lobby_id"))
         player = players.get(request.sid)

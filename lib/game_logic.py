@@ -272,9 +272,18 @@ def _require_playing(state):
         raise IllegalMove("the game is over")
 
 
+def _require_no_forecast(state):
+    """Forecast was played: everything waits until its player has put the
+    cards back (they know the top of the deck meanwhile)."""
+    pending = state.get("pending_forecast")       # (only there while it waits)
+    if pending:
+        raise IllegalMove(f"waiting for {_get_player(state, pending)['name']} to arrange the Forecast cards")
+
+
 def _require_action(state, player):
     """The player must be the current player, in the action phase, with actions left."""
     _require_playing(state)
+    _require_no_forecast(state)
     if state["phase"] == DISCARD:
         pending = _get_player(state, state["pending_discard"])
         raise IllegalMove(f"waiting for {pending['name']} to discard down to {HAND_LIMIT} cards")
@@ -561,8 +570,9 @@ def take_seat(state, new_id, seat_id, new_name):
         raise IllegalMove("you already play in this game")
     old_name = seat["name"]
     seat["id"], seat["name"] = new_id, new_name
-    if state.get("pending_discard") == seat_id:
-        state["pending_discard"] = new_id
+    for key in ("pending_discard", "pending_forecast"):
+        if state.get(key) == seat_id:
+            state[key] = new_id
     request = state.get("pending_request")
     if request:
         for key in ("from_id", "pawn_id"):
@@ -576,6 +586,7 @@ def answer_request(state, player_id, accept):
     may withdraw it (accept=False)."""
     player = _get_player(state, player_id)
     _require_playing(state)
+    _require_no_forecast(state)
     request = state.get("pending_request")
     if not request:
         raise IllegalMove("there is nothing to answer")
@@ -822,6 +833,7 @@ def continue_drawing(state, player_id):
     """After the events window between two epidemics: draw (and resolve) the rest."""
     player = _get_player(state, player_id)
     _require_playing(state)
+    _require_no_forecast(state)
     if state["phase"] != EPIDEMIC_PAUSE:
         raise IllegalMove("there is no epidemic waiting")
     if _current(state)["id"] != player["id"]:
@@ -904,6 +916,7 @@ def discard_card(state, player_id, card_name):
     """Discard a card while over the hand limit."""
     player = _get_player(state, player_id)
     _require_playing(state)
+    _require_no_forecast(state)
     if state["phase"] != DISCARD or state["pending_discard"] != player["id"]:
         raise IllegalMove("you don't need to discard")
     card = _find_card(player["hand"], card_name)
@@ -946,16 +959,34 @@ def public_view(state):
 
 
 def forecast_peek(state, player_id):
-    """The top 6 infection cards, for a player about to play Forecast - the one
-    time a player may look at the infection deck."""
-    player = _get_player(state, player_id)
+    """The top 6 infection cards, for the player who has just played Forecast -
+    the one time a player may look at the infection deck."""
+    _get_player(state, player_id)
     _require_playing(state)
-    stored = player.get("stored_event")
-    if not _find_card(player["hand"], FORECAST, EVENT) and not (stored and stored["name"] == FORECAST):
-        raise IllegalMove("you don't have the Forecast card")
-    if not events_allowed(state):
-        raise IllegalMove("event cards can't be played now")
+    if state.get("pending_forecast") != player_id:
+        raise IllegalMove("play the Forecast card first")
     return [dict(c) for c in state["infection_cards"][:6]]
+
+
+def _rearrange(state, order):
+    top = state["infection_cards"][:6]
+    if sorted(order) != sorted(c["name"] for c in top):
+        raise IllegalMove("the new order must contain exactly the top 6 infection cards")
+    by_name = {c["name"]: c for c in top}
+    state["infection_cards"][:len(top)] = [by_name[n] for n in order]
+    _log(state, "Forecast: the top of the infection deck is rearranged")
+
+
+def arrange_forecast(state, player_id, order):
+    """The second half of Forecast: the names of the top 6 infection cards, in
+    their new order. The card is already used up: there is no way back."""
+    _get_player(state, player_id)
+    _require_playing(state)
+    if state.get("pending_forecast") != player_id:
+        raise IllegalMove("play the Forecast card first")
+    _rearrange(state, order or [])
+    del state["pending_forecast"]
+    _after_hand_change(state)
 
 
 # ── Events (any player, any time, no action) ─────────────────────────────────
@@ -968,10 +999,12 @@ def play_event(state, player_id, card_name, target_city=None, pawn_id=None,
     Government Grant:     target_city (+ remove_city when 6 stations are built)
     One Quiet Night:      -
     Resilient Population: infection_card (a city in the infection discard pile)
-    Forecast:             order = the names of the top 6 infection cards, new order
+    Forecast:             - (then forecast_peek and arrange_forecast; with order it
+                          is done at once, as in games recorded before that)
     """
     player = _get_player(state, player_id)
     _require_playing(state)
+    _require_no_forecast(state)
     if not events_allowed(state):
         raise IllegalMove("event cards can't be played after the player cards are drawn "
                           "(only between two epidemics in a row)")
@@ -1012,14 +1045,10 @@ def play_event(state, player_id, card_name, target_city=None, pawn_id=None,
         _log(state, f"Resilient Population: {infection_card} is removed from the game")
 
     elif card_name == FORECAST:
-        top = state["infection_cards"][:6]
         if order is None:
-            order = [c["name"] for c in top]
-        if sorted(order) != sorted(c["name"] for c in top):
-            raise IllegalMove("the new order must contain exactly the top 6 infection cards")
-        by_name = {c["name"]: c for c in top}
-        state["infection_cards"][:len(top)] = [by_name[n] for n in order]
-        _log(state, "Forecast: the top of the infection deck is rearranged")
+            state["pending_forecast"] = player["id"]
+        else:
+            _rearrange(state, order)
 
     _log(state, f"{player['name']} plays {card_name}")
     if from_storage and not card:
@@ -1027,4 +1056,5 @@ def play_event(state, player_id, card_name, target_city=None, pawn_id=None,
         state["removed_cards"].append(stored)        # stored events leave the game
     else:
         _discard(state, player, card)
-    _after_hand_change(state)
+    if not state.get("pending_forecast"):        # (else when the cards are arranged)
+        _after_hand_change(state)

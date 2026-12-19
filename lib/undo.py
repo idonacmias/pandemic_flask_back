@@ -1,24 +1,30 @@
-"""Undo: take back your own actions, as long as nothing secret was revealed.
+"""Undo: take back actions. Pure Python, no Flask.
 
-Per game, a stack of {seq, player_id, event, label, before} - the state before
-each action that may be taken back. Pure Python, no Flask.
-
-What may be undone (by the player who did it, last one first):
+Normally only your own, as long as nothing secret was revealed (by the player
+who did it, last one first):
   * the actions (move, build, treat, share, cure, store an event)
   * event cards, except Forecast (its player has seen the top of the deck)
   * discarding down to 7 during the action phase (after sharing knowledge)
 Everything else ends the undo history, because it reveals cards or involves
 someone else's decision: ending the actions - also by using the last one,
-whatever it was - since cards are drawn then, infecting,
-discards after drawing, answering a Dispatcher request, and the end of the game.
+whatever it was - since cards are drawn then, infecting, discards after
+drawing, answering a Dispatcher request, and the end of the game.
 
-The stack lives in memory only: after a server restart nothing can be undone.
+With the room's option "unlimited undo" any player may take back any command,
+one by one, also other players' and past turns (drawn cards and infections go
+back as they were: the decks' order is part of the state, so playing on gives
+the same cards). Only a seat changing hands and the end of the game stay.
+
+Per game there is a stack of {seq, player_id, label, anyone, log, back}: back
+is the patch from the state after the command to the one before it (not whole
+states: an unlimited history would be large), log the log before it.
+
+The stack is in memory, and rebuilt from the recorded history after a restart.
 An undo is stored in the event log like any command (event "undo"), so the
-replay shows it and the recorded history never loses anything.
+recorded history never loses anything.
 """
-import copy
-
 from . import game_logic as rules
+from .event_store import apply_patch, make_diff
 
 UNDO_MARK = "↶ "     # starts the "undid" log line (the replay leaves those out)
 
@@ -26,9 +32,13 @@ UNDOABLE = {"move_player", "build_research_station", "treat_disease", "share_kno
             "discover_cure", "take_event", "play_event", "discard_card"}
 
 
-def can_undo(event, data, before, after):
+def can_undo(event, data, before, after, unlimited=False):
     """May this command (that turned `before` into `after`) be taken back?"""
-    if event not in UNDOABLE or after["status"] != "playing":
+    if after["status"] != "playing":
+        return False
+    if unlimited:
+        return event in rules_commands()
+    if event not in UNDOABLE:
         return False
     if len(after["player_cards"]) != len(before["player_cards"]):      # the last action: cards were drawn
         return False
@@ -39,16 +49,37 @@ def can_undo(event, data, before, after):
     return True
 
 
+def rules_commands():
+    """Every command that plays the game (not: the setup, a seat changing hands)."""
+    from .game_actions import HANDLERS, SEAT_EVENTS
+    return HANDLERS.keys() - SEAT_EVENTS
+
+
+def _without_log(state):
+    return {k: v for k, v in state.items() if k != "log"}
+
+
+def _label(player_id, before, after):
+    """What the command did, from the log lines it added: the first one that
+    names its player, else the first one."""
+    log, old = after.get("log") or [], before.get("log") or []
+    k = next(k for k in range(len(log) + 1) if log[k:] == old[:len(log) - k])
+    lines = log[:k][::-1]
+    name = next((p["name"] for p in before["players"] if p["id"] == player_id), None)
+    return next((line for line in lines if name and name in line), lines[0] if lines else "")
+
+
 class UndoStacks:
     def __init__(self):
         self._stacks = {}           # game id -> [entry, ...]
 
-    def record(self, game_id, seq, event, player_id, data, before, after):
+    def record(self, game_id, seq, event, player_id, data, before, after, unlimited=False):
         """Call after every stored command."""
-        if can_undo(event, data, before, after):
-            label = after["log"][0] if after.get("log") else event
+        if can_undo(event, data, before, after, unlimited):
             self._stacks.setdefault(game_id, []).append(
-                {"seq": seq, "player_id": player_id, "event": event, "label": label, "before": before})
+                {"seq": seq, "player_id": player_id, "anyone": unlimited,
+                 "label": _label(player_id, before, after) or event, "log": list(before.get("log") or []),
+                 "back": make_diff(_without_log(after), _without_log(before))})
         else:
             self._stacks.pop(game_id, None)
 
@@ -56,24 +87,24 @@ class UndoStacks:
         stack = self._stacks.get(game_id)
         return stack[-1] if stack else None
 
-    def pop(self, game_id, player_id, player_name):
-        """The state to go back to (a new dict), or raise IllegalMove."""
+    def pop(self, game_id, player_id, player_name, current):
+        """(entry, the state to go back to from `current`: a new dict), or raise IllegalMove."""
         entry = self.top(game_id)
         if entry is None:
             raise rules.IllegalMove("nothing to undo - only actions since cards were last drawn can be taken back")
-        if entry["player_id"] != player_id:
+        if entry["player_id"] != player_id and not entry["anyone"]:
             raise rules.IllegalMove("only the player who did the last action can undo it")
         self._stacks[game_id].pop()
-        state = copy.deepcopy(entry["before"])
+        state = {**apply_patch(_without_log(current), entry["back"]), "log": list(entry["log"])}
         rules._log(state, f"{UNDO_MARK}{player_name} undid: {entry['label']}")
         return entry, state
 
     def public(self, game_id):
         """What the players may know about the next undo."""
         entry = self.top(game_id)
-        return entry and {"player_id": entry["player_id"], "label": entry["label"]}
+        return entry and {"player_id": entry["player_id"], "label": entry["label"], "anyone": entry["anyone"]}
 
-    def rebuild(self, game_id, history):
+    def rebuild(self, game_id, history, unlimited=False):
         """After a restart: redo the stack from the game's recorded history,
         an iterable of (event row, state after it) oldest first (db.game_history)."""
         self._stacks.pop(game_id, None)
@@ -85,7 +116,7 @@ class UndoStacks:
                     if stack:
                         stack.pop()
                 else:   # setup / recovery events are not commands: they clear it
-                    self.record(game_id, ev.seq, ev.event, ev.player_id, ev.data or {}, before, state)
+                    self.record(game_id, ev.seq, ev.event, ev.player_id, ev.data or {}, before, state, unlimited)
             before = state
 
     def forget(self, game_id):

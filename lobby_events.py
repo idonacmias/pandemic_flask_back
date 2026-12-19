@@ -137,6 +137,7 @@ def register_lobby_events(socketio):
             lobby_multi_role,
             private=lobby_private,
             tutorial=lobby_tutorial,
+            unlimited_undo=bool(data.get("unlimited_undo")),
         )
         lobbies[lobby_id] = lobby
         store_lobby(lobby_id)
