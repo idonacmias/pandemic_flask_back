@@ -52,10 +52,11 @@ import db as store
 from classes import Lobby
 from games import load_game, record_change, broadcast_update, full_update
 from server_state import (players, lobbies, active_games, undo_stacks, chat_history, watchers,
-                          open_seats, rematches, is_online, emit_presence,
+                          open_seats, rematches, is_online, sids_of, emit_presence,
                           store_lobby, emit_lobbies)
 
 from .game_actions import HANDLERS, SEAT_EVENTS, run_action
+from .payload import clean
 from . import game_logic as rules
 from .game_logic import IllegalMove
 
@@ -89,7 +90,7 @@ def register_game_events(socketio):
         the caller only and changes nothing."""
         @socketio.on(name)
         def handler(data=None):
-            data = data if isinstance(data, dict) else {}
+            data = clean(data)
             player = players.get(request.sid)
             lobby_id = data.get("lobby_id")
             game = active_games.get(lobby_id)
@@ -134,7 +135,7 @@ def register_game_events(socketio):
 
     @socketio.on("start_game")
     def start_game(data=None):
-        data = data if isinstance(data, dict) else {}
+        data = clean(data)
         lobby_id = data.get("lobby_id")
         player = players.get(request.sid)
         if lobby_id not in lobbies or not player:
@@ -150,8 +151,13 @@ def register_game_events(socketio):
                 return
             waiting_for = [pid for pid in lobby.members if pid != lobby.creator_id and pid not in lobby.ready]
             if waiting_for:
-                names = {p.player_id: p.name for p in players.values()}
-                _error("Not everyone is ready: " + ", ".join(names.get(pid, "?") for pid in waiting_for))
+                _error("Not everyone is ready: " + ", ".join(store.player_name(pid) for pid in waiting_for))
+                return
+            # Ready, but their connection just closed (a page refresh): they
+            # keep their place for a moment, so don't start without them.
+            away = [pid for pid in lobby.members if not sids_of(pid)]
+            if away:
+                _error("Waiting for someone to come back: " + ", ".join(store.player_name(pid) for pid in away))
                 return
 
         try:
@@ -168,7 +174,7 @@ def register_game_events(socketio):
 
     @socketio.on("join_game")
     def join_game(data=None):
-        data = data if isinstance(data, dict) else {}
+        data = clean(data)
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -185,16 +191,16 @@ def register_game_events(socketio):
 
     @socketio.on("leave_game")
     def leave_game(data=None):
-        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
-        if watchers[lobby_id].pop(request.sid, None) is not None:
+        lobby_id = clean(data).get("lobby_id")
+        if watchers.get(lobby_id, {}).pop(request.sid, None) is not None:
             leave_room(lobby_id)
             emit_presence(socketio, lobby_id)
 
     def _seat_change(data, opening):
-        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
+        lobby_id = clean(data).get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
-        seat = (data if isinstance(data, dict) else {}).get("player_id")
+        seat = clean(data).get("player_id")
         if game is None or not player:
             return _error("Game not found")
         ids = [p["id"] for p in game["game_state"]["players"]]
@@ -215,7 +221,7 @@ def register_game_events(socketio):
     @socketio.on("take_seat")
     def take_seat(data=None):
         """Someone watching takes an offered seat: they play on from there."""
-        data = data if isinstance(data, dict) else {}
+        data = clean(data)
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -255,7 +261,7 @@ def register_game_events(socketio):
     @socketio.on("rematch")
     def rematch(data=None):
         """A new room with the same settings; the game's room hears about it."""
-        lobby_id = (data if isinstance(data, dict) else {}).get("lobby_id")
+        lobby_id = clean(data).get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
         if game is None or not player:
@@ -280,7 +286,7 @@ def register_game_events(socketio):
     @socketio.on("undo")
     def on_undo(data=None):
         """Take back the last action (see lib/undo.py for what may be undone)."""
-        data = data if isinstance(data, dict) else {}
+        data = clean(data)
         lobby_id = data.get("lobby_id")
         game = active_games.get(lobby_id)
         player = players.get(request.sid)
@@ -303,7 +309,7 @@ def register_game_events(socketio):
     @socketio.on("forecast_peek")
     def on_forecast_peek(data=None):
         """Only to the asking player, holding Forecast: the top 6 infection cards."""
-        data = data if isinstance(data, dict) else {}
+        data = clean(data)
         game = active_games.get(data.get("lobby_id"))
         player = players.get(request.sid)
         if game is None or not player:

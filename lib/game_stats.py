@@ -133,9 +133,11 @@ def compute_stats(lobby, history):
 
         if seat is not None:
             seat["cubes_removed"] += removed
-            if ev.event in ACTIONS:
+            # (the Dispatcher only asked: it counts if the other player agrees)
+            asked = ev.event == "move_player" and state.get("pending_request")
+            if ev.event in ACTIONS and not asked:
                 seat["actions"] += 1
-            if ev.event == "move_player":
+            if ev.event == "move_player" and not asked:
                 seat["moves"] += 1
             elif ev.event == "share_knowledge":
                 seat["cards_shared"] += 1
@@ -143,6 +145,13 @@ def compute_stats(lobby, history):
                 seat["events_played"] += 1
             elif ev.event == "build_research_station":
                 seat["stations_built"] += 1
+        request = prev.get("pending_request")
+        if ev.event == "answer_request" and request and (
+                [p["city"] for p in state["players"]] != [p["city"] for p in prev["players"]]):
+            for s, p in zip(seats, prev["players"]):
+                if p["id"] == request["from_id"]:
+                    s["actions"] += 1
+                    s["moves"] += 1
         prev = state
 
     started, ended = _when(first_ev), _when(history[-1][0])

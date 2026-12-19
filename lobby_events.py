@@ -11,6 +11,7 @@ from flask_socketio import emit, join_room, leave_room
 from classes import Player, Lobby
 from lib.game_logic import ROLES
 from lib.locking import STATE_LOCK
+from lib.payload import clean
 from server_state import (players, lobbies, active_games, chat_history, cookie_player, store_lobby,
                           emit_lobbies, room_payload, sids_of, watchers, emit_presence)
 
@@ -24,11 +25,12 @@ _chat_times = defaultdict(deque)          # player id -> times of their last mes
 
 
 LEAVE_GRACE = 15                          # seconds: a closed connection back by then keeps its place
+RESTART_GRACE = 120                       # the same, after the server restarted
 
 
 def _data(data):
     """A handler's payload as a dict (a client may send nothing, or junk)."""
-    return data if isinstance(data, dict) else {}
+    return clean(data)
 
 
 def _as_int(value):
@@ -54,6 +56,23 @@ def _remove_member(lobby, player_id):
         lobby.creator_id = lobby.members[0]
         if lobby.creator_id in lobby.ready:
             lobby.ready.remove(lobby.creator_id)
+
+
+def forget_absent_players(app, socketio):
+    """After a restart the waiting rooms are back, but their players only if
+    they reconnect: the others leave (nobody would see them, and the game
+    couldn't start). Call once, after the rooms are restored."""
+    absent = {pid for lobby_id, lobby in lobbies.items() if lobby_id not in active_games
+              for pid in lobby.members or [lobby.creator_id]}
+
+    def later():
+        socketio.sleep(RESTART_GRACE)
+        with app.app_context(), STATE_LOCK:
+            for player_id in absent:
+                if not sids_of(player_id):
+                    register_lobby_events.leave_waiting_rooms(player_id)
+    if absent:
+        socketio.start_background_task(later)
 
 
 def register_lobby_events(socketio):
@@ -166,10 +185,11 @@ def register_lobby_events(socketio):
         if lobby_id in active_games:      # leaving a game's page: the seat stays
             leave_room(lobby_id)
             return
+        leave_room(lobby_id)
         if player.player_id in lobby.members:
             _remove_member(lobby, player.player_id)
-
-        leave_room(lobby_id)
+        elif lobby.members or player.player_id != lobby.creator_id:
+            return          # not in it (an empty room is its creator's: they may be on their way in)
         if not lobby.members:
             del lobbies[lobby_id]
         store_lobby(lobby_id)
@@ -332,4 +352,4 @@ def register_lobby_events(socketio):
         if changed:
             emit_lobbies(socketio)
 
-    register_lobby_events.leave_waiting_rooms = _leave_waiting_rooms     # (for the tests)
+    register_lobby_events.leave_waiting_rooms = _leave_waiting_rooms     # (forget_absent_players, tests)

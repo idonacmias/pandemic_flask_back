@@ -484,9 +484,22 @@ class RandomPlayTests(unittest.TestCase):
                 for color in g.COLORS:
                     on_board = sum(c["disease"][color] for c in s["cities"].values())
                     self.assertEqual(on_board + s["cubes_left"][color], g.CUBES_PER_COLOR)
+                self._check_cards(s)
             self.assertNotEqual(s["status"], "playing", f"seed {seed} never ended")
             endings[s["result"]] = endings.get(s["result"], 0) + 1
         print("\nrandom game endings:", endings)
+
+    def _check_cards(self, s):
+        """No card is ever lost or doubled, and the hand limit holds."""
+        hands = [c for p in s["players"] for c in p["hand"] + [p["stored_event"]] if c]
+        cards = s["player_cards"] + s["discard_player_cards"] + hands + [c for c in s["removed_cards"] if c["type"] == g.EVENT]
+        self.assertEqual(sum(c["type"] == g.EPIDEMIC for c in cards), s["epidemics"])
+        names = sorted(c["name"] for c in cards if c["type"] != g.EPIDEMIC)
+        self.assertEqual(names, sorted(list(s["cities"]) + list(g.EVENTS)))
+        infection = s["infection_cards"] + s["discard_infection_cards"] + [c for c in s["removed_cards"] if c["type"] == g.CITY]
+        self.assertEqual(sorted(c["name"] for c in infection), sorted(s["cities"]))
+        if s["phase"] not in (g.DISCARD, g.GAME_OVER):
+            self.assertTrue(all(len(p["hand"]) <= g.HAND_LIMIT for p in s["players"]))
 
     def _random_step(self, s, rng):
         if s["phase"] == g.DISCARD:
@@ -521,10 +534,6 @@ class RandomPlayTests(unittest.TestCase):
         g.pass_turn(s, cur["id"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MoveOptionsTests(unittest.TestCase):
     def test_options_match_the_rules(self):
         s = new_state()
@@ -552,3 +561,7 @@ class MoveOptionsTests(unittest.TestCase):
         setup_turn(s, role=g.DISPATCHER)
         opts = g.move_options(s, "p0")
         self.assertEqual(set(opts), {"p0", "p1"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -41,7 +41,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
-from lobby_events import register_lobby_events
+from lobby_events import register_lobby_events, forget_absent_players
 from routes import register_routes
 from lib.locking import serialize_handlers
 from lib.serve_front import FrontAndApi
@@ -84,6 +84,7 @@ def create_app():
     with app.app_context():
         upgrade_database()     # migrations/: creates or updates the tables
         restore_games()        # (deletes old games first: games.cleanup_old_games)
+    forget_absent_players(app, socketio)
     cleanup_every_day(app, socketio)
 
     return app, socketio

@@ -14,6 +14,7 @@ from app import app, socketio            # noqa: E402  (after DATABASE_URL)
 import db as store                        # noqa: E402
 import server_state                       # noqa: E402
 import lobby_events                       # noqa: E402
+import games                              # noqa: E402
 from tools.verify_games import verify_record  # noqa: E402
 os.environ.pop("DATABASE_URL", None)
 
@@ -101,6 +102,30 @@ class RoomTests(unittest.TestCase):
         self.assertNotIn(bob.id, server_state.lobbies[room].members)
 
 
+    def test_the_game_does_not_start_without_a_ready_player_who_is_refreshing(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        bob.emit("set_ready", lobby_id=room, ready=True)
+        bob.io.disconnect()
+        ann.emit("start_game", lobby_id=room)
+        self.assertIn("come back: Bob", ann.received("game_error")[0]["msg"])
+        self.assertNotIn(room, server_state.active_games)
+        bob.io = socketio.test_client(app, flask_test_client=bob.http)
+        bob.emit("join_lobby", lobby_id=room)
+        ann.emit("start_game", lobby_id=room)
+        self.assertEqual({p["name"] for p in state(room)["players"]}, {"Ann", "Bob"})
+
+    def test_a_stranger_cannot_close_a_room_its_creator_is_about_to_enter(self):
+        ann, dan = Client("Ann"), Client("Dan")
+        ann.emit("create_lobby", name="New", difficulty=4, max_player=2)
+        room = ann.received("lobby_created")[0]["id"]
+        dan.emit("leave_lobby", lobby_id=room)
+        self.assertIn(room, server_state.lobbies)
+        ann.emit("leave_lobby", lobby_id=room)                      # she may
+        self.assertNotIn(room, server_state.lobbies)
+
+
 class LeavingTests(unittest.TestCase):
     """A closed connection leaves its waiting rooms only if it doesn't come
     back within lobby_events.LEAVE_GRACE (shortened here)."""
@@ -154,12 +179,31 @@ class LeavingTests(unittest.TestCase):
         time.sleep(0.5)
         self.assertIsNone(self.room(room))
 
+    def test_after_a_restart_players_who_do_not_return_leave_the_room(self):
+        ann, bob = Client("Ann"), Client("Bob")
+        room = new_room(ann)
+        bob.emit("join_lobby", lobby_id=room)
+        server_state.players.clear()                        # as after a restart: no connections
+        grace, lobby_events.RESTART_GRACE = lobby_events.RESTART_GRACE, 0.2
+        try:
+            lobby_events.forget_absent_players(app, socketio)
+            bob.io = socketio.test_client(app, flask_test_client=bob.http)
+            time.sleep(0.5)
+        finally:
+            lobby_events.RESTART_GRACE = grace
+        self.assertEqual((self.room(room).creator_id, self.room(room).members), (bob.id, [bob.id]))
+
     def test_junk_payloads_are_ignored(self):
         ann = Client("Ann")
         for event in ("create_lobby", "join_lobby", "leave_lobby", "choose_role", "set_ready", "kick_player",
                       "send_message", "join_game", "move_player", "undo", "rematch", "take_seat", "open_seat"):
             for junk in (None, "text", 5, []):
                 ann.io.emit(event, junk)                    # would raise inside the handler before
+            for field in ("lobby_id", "player_id", "as_player"):
+                ann.io.emit(event, {field: ["not an id"]})
+        room = started_game(ann, Client("Bob"))
+        for event in ("pass_turn", "kick_player", "open_seat", "take_seat", "undo"):
+            ann.io.emit(event, {"lobby_id": room, "player_id": {}, "as_player": {"a": 1}})
         self.assertTrue(ann.io.is_connected())
 
 
@@ -216,6 +260,11 @@ class TableTests(unittest.TestCase):
         self.assertIn("Dan takes over Bob's seat", state(room)["log"][0])
         with app.app_context():
             self.assertTrue(store.is_member(room, dan.id))
+            for table in (server_state.active_games, server_state.lobbies):
+                table.pop(room)
+            games.restore_games()                       # a restart: the seat is still Dan's
+        self.assertIn(dan.id, server_state.lobbies[room].members)
+        self.assertNotIn(bob.id, server_state.lobbies[room].members)
         # Dan plays on, and the recorded game still replays exactly
         if current(room)["id"] == dan.id:
             dan.emit("pass_turn", lobby_id=room)

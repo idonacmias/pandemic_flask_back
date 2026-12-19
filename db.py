@@ -313,6 +313,12 @@ def name_key(name):
     return " ".join(name.split()).casefold()
 
 
+def player_name(player_id):
+    """A player's name, connected or not ("?" if there is no such player)."""
+    player = db.session.get(PlayerModel, player_id)
+    return player.name if player is not None else "?"
+
+
 def account_by_name(name):
     return PlayerModel.query.filter_by(name_key=name_key(name)).first()
 

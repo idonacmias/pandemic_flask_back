@@ -109,6 +109,8 @@ def restore_games():
     lobby_fields = {f.name for f in fields(Lobby)}
     for game in store.unfinished_games():
         lobby_id = game["lobby_id"]
+        # who plays now: the record has who started (a seat may have changed hands)
+        game["members"] = [p["id"] for p in game["game_state"]["players"]]
         active_games[lobby_id] = game
         lobbies[lobby_id] = Lobby(**{k: v for k, v in game.items() if k in lobby_fields})
         try:            # what could be undone before the restart still can

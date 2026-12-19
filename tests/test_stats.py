@@ -182,6 +182,22 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(len(stats["score_parts"]), 4)
         self.assertEqual(stats["score_factor"], {"label": "Standard difficulty", "factor": 1.5})
 
+    def test_a_dispatcher_request_counts_only_if_agreed_to(self):
+        s0 = _state(pending_request=None)
+        s0["players"] = [{"id": "a", "name": "Ann", "role": "Dispatcher", "city": "Atlanta"},
+                         {"id": "b", "name": "Bob", "role": "Medic", "city": "Atlanta"}]
+        asked = copy.deepcopy(s0)
+        asked["pending_request"] = {"from_id": "a", "pawn_id": "b", "city": "Chicago"}
+        moved = copy.deepcopy(s0)
+        moved["players"][1]["city"] = "Chicago"
+        ev = lambda seq, event, pid: SimpleNamespace(   # noqa: E731
+            seq=seq, event=event, player_id=pid, data=None, created_at=None)
+        for answer, count in ((s0, 0), (moved, 1)):
+            ann, bob = compute_stats({"difficulty": 4}, [
+                (ev(0, "start_game", None), s0), (ev(1, "move_player", "a"), asked),
+                (ev(2, "answer_request", "b"), answer)])["players"]
+            self.assertEqual((ann["actions"], ann["moves"], bob["actions"], bob["moves"]), (count, count, 0, 0))
+
     def test_older_scores_are_worked_out_again(self):
         from lib.game_stats import rescore, SCORE_VERSION
         old = {"status": "won", "difficulty": 6, "player_cards_left": 3, "outbreaks": 8, "eradicated": [],
@@ -189,10 +205,6 @@ class ComputeTests(unittest.TestCase):
         new = rescore(dict(old))
         self.assertEqual((new["score"], new["score_version"]), (130 * 2, SCORE_VERSION))
         self.assertIsNone(rescore({"status": "lost", "outbreaks": 8})["score"])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class HighScoreAndProfileTests(unittest.TestCase):
@@ -286,3 +298,7 @@ class HighScoreAndProfileTests(unittest.TestCase):
             self.assertGreaterEqual(store.backfill_game_stats(), 1)
             ids = {seat["id"] for seat in store.db.session.get(store.GameStatsModel, self.room).stats["players"]}
         self.assertEqual(ids, {self.ann.id, self.bob.id})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -49,6 +49,15 @@ class UndoTests(unittest.TestCase):
         with self.assertRaises(IllegalMove):
             self.stacks.pop("G", "p0", "Ann")
 
+    def test_the_last_action_draws_cards_so_it_stays(self):
+        for seq, city in enumerate(("Chicago", "Atlanta", "Chicago", "Atlanta"), 1):
+            self.assertEqual(self.state["phase"], g.ACTIONS)
+            act(self.stacks, self.state, seq, "move_player", "p0", {"city": city})
+        self.assertNotEqual(self.state["phase"], g.ACTIONS)         # the cards are drawn
+        self.assertIsNone(self.stacks.public("G"))
+        with self.assertRaises(IllegalMove):
+            self.stacks.pop("G", "p0", "Ann")
+
     def test_forecast_cannot_be_undone(self):
         self.state["players"][0]["hand"] = [{"name": g.FORECAST, "type": g.EVENT, "color": None}]
         order = [c["name"] for c in self.state["infection_cards"][:6]][::-1]

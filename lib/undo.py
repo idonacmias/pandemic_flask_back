@@ -8,7 +8,8 @@ What may be undone (by the player who did it, last one first):
   * event cards, except Forecast (its player has seen the top of the deck)
   * discarding down to 7 during the action phase (after sharing knowledge)
 Everything else ends the undo history, because it reveals cards or involves
-someone else's decision: ending the actions (cards are drawn), infecting,
+someone else's decision: ending the actions - also by using the last one,
+whatever it was - since cards are drawn then, infecting,
 discards after drawing, answering a Dispatcher request, and the end of the game.
 
 The stack lives in memory only: after a server restart nothing can be undone.
@@ -28,6 +29,8 @@ UNDOABLE = {"move_player", "build_research_station", "treat_disease", "share_kno
 def can_undo(event, data, before, after):
     """May this command (that turned `before` into `after`) be taken back?"""
     if event not in UNDOABLE or after["status"] != "playing":
+        return False
+    if len(after["player_cards"]) != len(before["player_cards"]):      # the last action: cards were drawn
         return False
     if event == "play_event" and data.get("card") == rules.FORECAST:
         return False

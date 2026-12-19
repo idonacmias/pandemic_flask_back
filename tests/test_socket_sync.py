@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from tests.database import test_database, POSTGRES   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
@@ -24,13 +25,27 @@ def client(name):
 
 class SocketSyncTests(unittest.TestCase):
     def test_patches_rebuild_the_game(self):
+        """Whatever the shuffle. How many patches there are and how large they
+        get depends on it, so that is checked for one fixed shuffle only."""
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                patches, sizes, full = self.play(seed)
+                if seed == 0:
+                    self.assertGreater(patches, 10)
+                    self.assertLess(max(sizes), full / 2, "a patch was not much smaller than the game")
+                    print(f"\npatches: {patches}, average {sum(sizes) // len(sizes)} B, largest {max(sizes)} B "
+                          f"(whole game {full} B)")
+
+    def play(self, seed):
+        """A few turns; Bob's game, rebuilt from the patches, must be the server's."""
         ann, bob = client("Ann"), client("Bob")
         ann.emit("create_lobby", {"name": "sync", "difficulty": 4, "max_player": 2})
         lobby_id = [m for m in ann.get_received() if m["name"] == "lobby_created"][0]["args"][0]["id"]
         for c in (ann, bob):
             c.emit("join_lobby", {"lobby_id": lobby_id})
         bob.emit("set_ready", {"lobby_id": lobby_id, "ready": True})
-        ann.emit("start_game", {"lobby_id": lobby_id})
+        with mock.patch("games.random.randrange", return_value=seed):      # the shuffle
+            ann.emit("start_game", {"lobby_id": lobby_id})
         bob.emit("join_game", {"lobby_id": lobby_id})
         by_id = {}
         for c, name in ((ann, "Ann"), (bob, "Bob")):
@@ -67,13 +82,9 @@ class SocketSyncTests(unittest.TestCase):
                 game = {**apply_patch(game, p["changes"]), "version": p["version"]}
                 patches += 1
                 sizes.append(len(json.dumps(p)))
-        self.assertGreater(patches, 10)
         expected = games.full_update(server_state.active_games[lobby_id])
         self.assertEqual(game, expected)                        # same game, same version
-        full = len(json.dumps(expected))
-        self.assertLess(max(sizes), full / 2, "a patch was not much smaller than the game")
-        print(f"\npatches: {patches}, average {sum(sizes) // len(sizes)} B, largest {max(sizes)} B "
-              f"(whole game {full} B)")
+        return patches, sizes, len(json.dumps(expected))
 
 
 if __name__ == "__main__":
