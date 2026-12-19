@@ -68,6 +68,37 @@ HANDLERS = {
 
 SEAT_EVENTS = {"take_seat"}
 
+# The fields each command reads: only these are saved with it (known_fields).
+# A new field in a handler above must be added here too (a test checks it).
+FIELDS = {
+    "move_player": ("city", "move_type", "pawn_id", "card"),
+    "build_research_station": ("remove_city",),
+    "treat_disease": ("color",),
+    "share_knowledge": ("player_id", "card", "direction"),
+    "discover_cure": ("color", "cards"),
+    "answer_request": ("accept",),
+    "take_event": ("card",),
+    "discard_card": ("card",),
+    "play_event": ("card", "city", "pawn_id", "infection_card", "order", "remove_city"),
+    "arrange_forecast": ("order",),
+}
+TEXT_MAX = 100        # characters: a name or an id (the longest, an id, has 36)
+LIST_MAX = 20         # names in a list (a hand, the Forecast cards)
+
+
+def known_fields(event, data):
+    """What a client sent with a command, without anything the command doesn't
+    read: it is saved for good, so nobody may hide junk in it. Text that is too
+    long to be a name, or can't be one, is refused (IllegalMove)."""
+    known = {k: data[k] for k in FIELDS.get(event, ()) if k in data}
+    if "accept" in known:
+        known["accept"] = bool(known["accept"])
+    for value in known.values():
+        texts = value if isinstance(value, list) else [value]
+        if len(texts) > LIST_MAX or any(isinstance(x, str) and (len(x) > TEXT_MAX or not x.isprintable()) for x in texts):
+            raise rules.IllegalMove("That is too much text")
+    return known
+
 
 def run_action(state, event, player_id, data):
     """Run one command. Returns False if `event` is not a command."""

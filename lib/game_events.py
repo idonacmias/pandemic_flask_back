@@ -63,7 +63,7 @@ from server_state import (players, lobbies, active_games, undo_stacks, chat_hist
                           game_player_ids, why_not_see,
                           store_lobby, emit_lobbies)
 
-from .game_actions import HANDLERS, SEAT_EVENTS, run_action
+from .game_actions import HANDLERS, SEAT_EVENTS, known_fields, run_action
 from .payload import clean
 from . import game_logic as rules
 from .game_logic import IllegalMove
@@ -108,13 +108,13 @@ def register_game_events(socketio):
             state = game["game_state"]
             try:
                 acting_id, _ = _acting_for(state, lobby_id, player, data)
+                payload = known_fields(name, data)
             except IllegalMove as e:
                 _error(str(e))
                 return
 
             was_playing = state["status"] == "playing"
             before = copy.deepcopy(state)
-            payload = {k: v for k, v in data.items() if k not in ("lobby_id", "as_player")}
             if acting_id != player.player_id:
                 payload["covered_by"] = player.player_id     # (only a note: the rules ignore it)
             try:
