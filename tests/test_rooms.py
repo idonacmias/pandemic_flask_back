@@ -76,6 +76,16 @@ class RoomTests(unittest.TestCase):
         bob.emit("join_lobby", lobby_id=room)
         self.assertIn(room, ids(bob))
 
+    def test_a_private_room_is_listed_for_its_creator_before_they_enter(self):
+        """Between "create" and "join" a list sent for anyone else's move must
+        have it: the room page leaves a room missing from the list."""
+        ann, other = Client("Ann"), Client("Other")
+        ann.emit("create_lobby", name="Mine", difficulty=4, max_player=4, private=True)
+        room = ann.received("lobby_created")[0]["id"]
+        new_room(other)                                            # someone else's move: a new list for all
+        self.assertIn(room, [lob["lobby_id"] for lob in ann.received("lobbies_updated")[-1]])
+        self.assertNotIn(room, [lob["lobby_id"] for lob in other.received("lobbies_updated")[-1]])
+
     def test_the_game_starts_when_everyone_is_ready(self):
         ann, bob = Client("Ann"), Client("Bob")
         room = new_room(ann)

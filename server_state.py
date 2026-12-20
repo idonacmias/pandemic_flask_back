@@ -48,8 +48,9 @@ def store_lobby(lobby_id):
 
 
 def visible_to(lobby, player_id):
-    """Private lobbies are listed only for their members."""
-    return not lobby.private or player_id in lobby.members
+    """Private lobbies are listed only for their members (and their creator,
+    who joins right after creating it)."""
+    return not lobby.private or player_id in lobby.members or player_id == lobby.creator_id
 
 
 def lobbies_payload(player_id=None):
