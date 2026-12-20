@@ -1,6 +1,7 @@
 """Socket events of the lobbies and their chat: login, create / join / leave
 a lobby, choose a role, get ready, the creator removing a player, send a
 message. (Game commands: lib/game_events.py.)"""
+import os
 import time
 import uuid
 from collections import defaultdict, deque
@@ -27,7 +28,7 @@ CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
 _chat_times = defaultdict(deque)          # player id -> times of their last messages
 
 
-GUEST_GRACE = 120                         # seconds: a guest gone longer is gone for good (a new guest when back)
+GUEST_GRACE = float(os.environ.get("GUEST_GRACE") or 120)   # seconds: a guest gone longer is gone for good (new when back)
 LEAVE_GRACE = 15                          # seconds: a closed connection back by then keeps its place
 RESTART_GRACE = 120                       # the same, after the server restarted
 
