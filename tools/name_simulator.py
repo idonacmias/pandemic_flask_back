@@ -150,7 +150,8 @@ class Sim:
         has = self.who_has(name, p)
         http = p["http"] if p is not None else self.app.test_client()
         r = http.post("/register", json={"name": name, "password": PASSWORD})
-        if not self.answer(("sign up", "guest" if p else "new"), has, r, not self.account(name, p), f"sign up {name!r}"):
+        if not self.answer(("sign up", "guest" if p else "new"), has, r, not self.account(name, p),
+                           f"sign up {name!r}" + (f" by the guest {p['name']!r}" if p else ""), p):
             return
         for g in self.people:                               # a guest here keeps the name (two then)
             if g is not p and g["kind"] == "guest" and g["http"] is not None and key(g["name"]) == key(name):
