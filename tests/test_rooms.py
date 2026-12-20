@@ -5,7 +5,7 @@ import os
 import tempfile
 import time
 import unittest
-from tests.database import test_database, POSTGRES   # noqa: E402
+from tests.database import test_database, POSTGRES, log_in_as_guest   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("rooms", _tmp.name)
@@ -22,7 +22,7 @@ os.environ.pop("DATABASE_URL", None)
 class Client:
     def __init__(self, name):
         self.http = app.test_client()
-        self.http.post("/login", json={"name": name})
+        self.name = log_in_as_guest(self.http, name)
         self.io = socketio.test_client(app, flask_test_client=self.http)
         self.id = self.http.get("/me").get_json()["id"]
 
@@ -109,12 +109,12 @@ class RoomTests(unittest.TestCase):
         bob.emit("set_ready", lobby_id=room, ready=True)
         bob.io.disconnect()
         ann.emit("start_game", lobby_id=room)
-        self.assertIn("come back: Bob", ann.received("game_error")[0]["msg"])
+        self.assertIn(f"come back: {bob.name}", ann.received("game_error")[0]["msg"])
         self.assertNotIn(room, server_state.active_games)
         bob.io = socketio.test_client(app, flask_test_client=bob.http)
         bob.emit("join_lobby", lobby_id=room)
         ann.emit("start_game", lobby_id=room)
-        self.assertEqual({p["name"] for p in state(room)["players"]}, {"Ann", "Bob"})
+        self.assertEqual({p["name"] for p in state(room)["players"]}, {ann.name, bob.name})
 
     def test_a_stranger_cannot_close_a_room_its_creator_is_about_to_enter(self):
         ann, dan = Client("Ann"), Client("Dan")
@@ -204,10 +204,10 @@ class TableTests(unittest.TestCase):
         dan.emit("join_game", lobby_id=room)
         self.assertEqual(dan.received("game_update")[0]["lobby_id"], room)
         presence = self.ann.received("presence")[-1]
-        self.assertEqual(presence["spectators"], ["Dan"])
+        self.assertEqual(presence["spectators"], [self.dan.name])
         self.assertCountEqual(presence["online"], [self.ann.id, self.bob.id])
         dan.emit("send_message", lobby_id=room, text="go team")
-        self.assertEqual(self.ann.received("new_message")[0]["user_name"], "Dan (watching)")
+        self.assertEqual(self.ann.received("new_message")[0]["user_name"], f"{self.dan.name} (watching)")
         dan.emit("pass_turn", lobby_id=room)
         self.assertIn("not in this game", dan.received("game_error")[0]["msg"])
 
@@ -251,7 +251,7 @@ class TableTests(unittest.TestCase):
         self.assertEqual(self.ann.received("game_error")[-1]["msg"], "You can't remove that player")
         self.bob.emit("remove_watcher", lobby_id=room, player_id=dan.id)
         self.assertEqual(dan.received("game_closed")[0]["msg"], "The players removed you from this game")
-        self.assertEqual(self.ann.received("presence")[-1]["spectators"], ["Eve"])
+        self.assertEqual(self.ann.received("presence")[-1]["spectators"], [eve.name])
         current(room) and self.ann.emit("send_message", lobby_id=room, text="gone?")
         self.assertEqual(dan.received("new_message"), [])                          # hears nothing more
         self.assertFalse(self.sees(dan, room))
@@ -315,7 +315,7 @@ class TableTests(unittest.TestCase):
         ids = [p["id"] for p in state(room)["players"]]
         self.assertIn(dan.id, ids)
         self.assertNotIn(bob.id, ids)
-        self.assertIn("Dan takes over Bob's seat", state(room)["log"][0])
+        self.assertIn(f"{dan.name} takes over {bob.name}'s seat", state(room)["log"][0])
         with app.app_context():
             self.assertTrue(store.is_member(room, dan.id))
             for table in (server_state.active_games, server_state.lobbies):

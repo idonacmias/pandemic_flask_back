@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from unittest import mock
-from tests.database import test_database, POSTGRES   # noqa: E402
+from tests.database import test_database, POSTGRES, log_in_as_guest   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("sync", _tmp.name)
@@ -19,8 +19,10 @@ os.environ.pop("DATABASE_URL", None)
 
 def client(name):
     http = app.test_client()
-    http.post("/login", json={"name": name})
-    return socketio.test_client(app, flask_test_client=http)
+    name = log_in_as_guest(http, name)
+    io = socketio.test_client(app, flask_test_client=http)
+    io.name = name                        # (the name the server gave: Ann2 when Ann is held)
+    return io
 
 
 class SocketSyncTests(unittest.TestCase):
@@ -48,8 +50,8 @@ class SocketSyncTests(unittest.TestCase):
             ann.emit("start_game", {"lobby_id": lobby_id})
         bob.emit("join_game", {"lobby_id": lobby_id})
         by_id = {}
-        for c, name in ((ann, "Ann"), (bob, "Bob")):
-            pid = next(p["id"] for p in server_state.active_games[lobby_id]["game_state"]["players"] if p["name"] == name)
+        for c in (ann, bob):
+            pid = next(p["id"] for p in server_state.active_games[lobby_id]["game_state"]["players"] if p["name"] == c.name)
             by_id[pid] = c
 
         def S():                              # re-read: an undo replaces the state object

@@ -17,7 +17,7 @@ from dataclasses import asdict
 from unittest import mock
 
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")]
-from database import test_database         # noqa: E402
+from database import test_database, log_in_as_guest         # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("faults", _tmp.name)
@@ -42,7 +42,7 @@ class OnPurpose(Exception):
 class Client:
     def __init__(self, name):
         self.http = app.test_client()
-        self.http.post("/login", json={"name": name})
+        self.name = log_in_as_guest(self.http, name)
         self.io = socketio.test_client(app, flask_test_client=self.http)
         self.id = self.http.get("/me").get_json()["id"]
         self.page = None            # the game as the page has it

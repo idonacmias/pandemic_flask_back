@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from flask import current_app, request
 from flask_socketio import emit, join_room, leave_room
 
+import db as store
 from classes import Player, Lobby
 from lib.forms import free_text, read
 from lib.game_logic import ROLES
@@ -26,6 +27,7 @@ CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
 _chat_times = defaultdict(deque)          # player id -> times of their last messages
 
 
+SEEN_EVERY = 5 * 60                       # seconds: last_seen of the players here (db.lost_name)
 LEAVE_GRACE = 15                          # seconds: a closed connection back by then keeps its place
 RESTART_GRACE = 120                       # the same, after the server restarted
 
@@ -79,6 +81,31 @@ def _remove_member(lobby, player_id):
             lobby.ready.remove(lobby.creator_id)
 
 
+def refresh_last_seen():
+    """Everyone connected is here now: so a crash can't make them look away
+    for longer than SEEN_EVERY."""
+    store.mark_seen({p.player_id for p in players.values()})
+
+
+def keep_last_seen(app, socketio):
+    """In the background: refresh_last_seen every SEEN_EVERY."""
+    def loop():
+        while True:
+            socketio.sleep(SEEN_EVERY)
+            with app.app_context(), STATE_LOCK:
+                try:
+                    refresh_last_seen()
+                except Exception as e:          # try again next time
+                    store.db.session.rollback()
+                    print(f"[db] saving last_seen failed: {e}")
+    socketio.start_background_task(loop)
+
+
+def _in_started_game(player_id):
+    return any(player_id in {p["id"] for p in game["game_state"]["players"]}
+               for game in active_games.values())
+
+
 def forget_absent_players(app, socketio):
     """After a restart the waiting rooms are back, but their players only if
     they reconnect: the others leave (nobody would see them, and the game
@@ -111,7 +138,14 @@ def register_lobby_events(socketio):
 
     @socketio.on("connect")
     def on_connect(auth=None):
-        _login_from_cookie()
+        stored = _login_from_cookie()
+        if stored is None:
+            return
+        suggestion = store.lost_name(stored, _in_started_game(stored.id))
+        if suggestion:
+            emit("name_taken", {"msg": "Your name was taken while you were away: choose a new one. "
+                                       "Your games and statistics are saved", "suggestion": suggestion})
+        store.mark_seen({stored.id})
 
     @socketio.on("login")
     def on_login(data=None):
@@ -332,6 +366,7 @@ def register_lobby_events(socketio):
         if player:
             print(f"[disconnect] {player.name}")
             _leave_later(player)
+            store.mark_seen({player.player_id})
         for lobby_id in had_open:           # (last: whatever fails here, they are gone)
             emit_presence(socketio, lobby_id)
 

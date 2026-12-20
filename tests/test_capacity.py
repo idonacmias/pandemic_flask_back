@@ -187,7 +187,10 @@ class RealServerTest(unittest.TestCase):
             return e.code, json.load(e), None
 
     def guest(self, name):
-        return self.ask("/login", {"name": name})[2]
+        _, answer, cookie = self.ask("/login", {"name": name})
+        if "suggestion" in answer:             # an earlier test's guest holds it (tests/database.py)
+            _, answer, cookie = self.ask("/login", {"name": answer["suggestion"]})
+        return cookie
 
     def connect(self, cookie=None, query=""):
         """Open a live connection; False if it is refused."""

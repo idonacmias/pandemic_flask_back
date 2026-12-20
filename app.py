@@ -43,7 +43,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
-from lobby_events import register_lobby_events, forget_absent_players
+from lobby_events import register_lobby_events, forget_absent_players, keep_last_seen
 from routes import register_routes
 from lib import capacity, door
 from lib.locking import serialize_handlers
@@ -93,6 +93,7 @@ def create_app():
         restore_games()        # (deletes old games first: games.cleanup_old_games)
     forget_absent_players(app, socketio)
     cleanup_every_day(app, socketio)
+    keep_last_seen(app, socketio)
     capacity.look_around_often(socketio, capacity.places)
 
     return app, socketio

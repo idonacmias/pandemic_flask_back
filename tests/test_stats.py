@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from tests.database import test_database, POSTGRES   # noqa: E402
+from tests.database import test_database, POSTGRES, log_in_as_guest   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = test_database("stats", _tmp.name)
@@ -25,7 +25,7 @@ COLORS = ("Blue", "Yellow", "Black", "Red")
 class Client:
     def __init__(self, name):
         self.http = app.test_client()
-        self.http.post("/login", json={"name": name})
+        self.name = log_in_as_guest(self.http, name)
         self.io = socketio.test_client(app, flask_test_client=self.http)
         self.id = self.http.get("/me").get_json()["id"]
 
@@ -85,7 +85,7 @@ class PlayedGameTests(unittest.TestCase):
         self.assertEqual(sum(stats["outbreaks_by_turn"]), self.final["outbreaks"])
         self.assertEqual(len(stats["outbreaks_by_turn"]), self.final["turn_number"])
         self.assertEqual(len(stats["epidemics"]), self.final["epidemics_drawn"])
-        self.assertEqual({p["name"] for p in stats["players"]}, {"Ann", "Bob"})
+        self.assertEqual({p["name"] for p in stats["players"]}, {self.ann.name, self.bob.name})
         moves = sum(p["moves"] for p in stats["players"])
         self.assertGreater(moves, 0)
         self.assertEqual(sum(p["actions"] for p in stats["players"]), moves)   # they only moved
@@ -244,7 +244,7 @@ class HighScoreAndProfileTests(unittest.TestCase):
     def test_high_scores_best_first_with_filters(self):
         games = self.dan.http.get("/highscores").get_json()["games"]
         self.assertEqual([(g["rank"], g["score"]) for g in games], [(1, 900), (2, 800), (3, 700)])
-        self.assertEqual({p["name"] for p in games[0]["team"]}, {"Ann", "Bob"})
+        self.assertEqual({p["name"] for p in games[0]["team"]}, {self.ann.name, self.bob.name})
         self.assertTrue(all(p["id"] for p in games[0]["team"]))
         private = games[1]
         self.assertEqual((private["private"], private["name"], private["replay"]), (True, None, False))

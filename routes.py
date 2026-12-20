@@ -92,7 +92,14 @@ def register_routes(app):
                 login_limit.failed(key)
                 raise
         except store.AccountError as e:
-            return jsonify({"error": str(e)}), 400
+            return _refused(e)
+
+    def _refused(e):
+        """An AccountError's answer: the message, and a free name if it has one."""
+        answer = {"error": str(e)}
+        if e.suggestion:
+            answer["suggestion"] = e.suggestion
+        return jsonify(answer), 400
 
     @app.route("/register", methods=["POST"])
     def http_register():
@@ -113,7 +120,7 @@ def register_routes(app):
                 account_mail.send_confirm(email, code, body.lang)
         except store.AccountError as e:
             account_mail.limit.give_back(counted)       # (nothing was sent)
-            return jsonify({"error": str(e)}), 400
+            return _refused(e)
         return _logged_in(player, token)
 
     @app.route("/account/password", methods=["POST"])

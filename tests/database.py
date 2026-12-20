@@ -28,3 +28,15 @@ def test_database(name, folder):
         connection.execute(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
         connection.execute(f'CREATE DATABASE "{database}"')
     return POSTGRES.rsplit("/", 1)[0] + "/" + database
+
+
+def log_in_as_guest(http, name):
+    """Log a test browser in as a guest. Names are unique, and the tests of a
+    file share one database: a name an earlier test used is still held, so
+    this one gets the server's suggestion (Ann2...). Returns the name used."""
+    answer = http.post("/login", json={"name": name}).get_json()
+    if "suggestion" in answer:
+        name = answer["suggestion"]
+        answer = http.post("/login", json={"name": name}).get_json()
+    assert "id" in answer, answer
+    return name
