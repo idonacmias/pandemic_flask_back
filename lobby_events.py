@@ -27,7 +27,7 @@ CHAT_RATE = (5, 10)                       # at most 5 messages per 10 seconds
 _chat_times = defaultdict(deque)          # player id -> times of their last messages
 
 
-SEEN_EVERY = 5 * 60                       # seconds: last_seen of the players here (db.lost_name)
+GUEST_GRACE = 120                         # seconds: a guest gone longer is gone for good (a new guest when back)
 LEAVE_GRACE = 15                          # seconds: a closed connection back by then keeps its place
 RESTART_GRACE = 120                       # the same, after the server restarted
 
@@ -81,37 +81,14 @@ def _remove_member(lobby, player_id):
             lobby.ready.remove(lobby.creator_id)
 
 
-def refresh_last_seen():
-    """Everyone connected is here now: so a crash can't make them look away
-    for longer than SEEN_EVERY."""
-    store.mark_seen({p.player_id for p in players.values()})
-
-
-def keep_last_seen(app, socketio):
-    """In the background: refresh_last_seen every SEEN_EVERY."""
-    def loop():
-        while True:
-            socketio.sleep(SEEN_EVERY)
-            with app.app_context(), STATE_LOCK:
-                try:
-                    refresh_last_seen()
-                except Exception as e:          # try again next time
-                    store.db.session.rollback()
-                    print(f"[db] saving last_seen failed: {e}")
-    socketio.start_background_task(loop)
-
-
-def _in_started_game(player_id):
-    return any(player_id in {p["id"] for p in game["game_state"]["players"]}
-               for game in active_games.values())
-
-
 def forget_absent_players(app, socketio):
     """After a restart the waiting rooms are back, but their players only if
     they reconnect: the others leave (nobody would see them, and the game
     couldn't start). Call once, after the rooms are restored."""
     absent = {pid for lobby_id, lobby in lobbies.items() if lobby_id not in active_games
               for pid in lobby.members or [lobby.creator_id]}
+    with app.app_context():
+        guests = store.logged_in_guests()          # and the guests: their visit ends too
 
     def later():
         socketio.sleep(RESTART_GRACE)
@@ -119,7 +96,8 @@ def forget_absent_players(app, socketio):
             for player_id in absent:
                 if not sids_of(player_id):
                     register_lobby_events.leave_waiting_rooms(player_id)
-    if absent:
+            store.end_guest_visits({pid for pid in guests if not sids_of(pid)})
+    if absent or guests:
         socketio.start_background_task(later)
 
 
@@ -138,14 +116,7 @@ def register_lobby_events(socketio):
 
     @socketio.on("connect")
     def on_connect(auth=None):
-        stored = _login_from_cookie()
-        if stored is None:
-            return
-        suggestion = store.lost_name(stored, _in_started_game(stored.id))
-        if suggestion:
-            emit("name_taken", {"msg": "Your name was taken while you were away: choose a new one. "
-                                       "Your games and statistics are saved", "suggestion": suggestion})
-        store.mark_seen({stored.id})
+        _login_from_cookie()
 
     @socketio.on("login")
     def on_login(data=None):
@@ -366,7 +337,6 @@ def register_lobby_events(socketio):
         if player:
             print(f"[disconnect] {player.name}")
             _leave_later(player)
-            store.mark_seen({player.player_id})
         for lobby_id in had_open:           # (last: whatever fails here, they are gone)
             emit_presence(socketio, lobby_id)
 
@@ -380,7 +350,15 @@ def register_lobby_events(socketio):
             with app.app_context(), STATE_LOCK:
                 if not sids_of(player.player_id):
                     _leave_waiting_rooms(player.player_id)
+
+        def visit_over():
+            # a guest gone longer is gone for good: back, a new guest
+            socketio.sleep(GUEST_GRACE)
+            with app.app_context(), STATE_LOCK:
+                if not sids_of(player.player_id):
+                    store.end_guest_visits({player.player_id})
         socketio.start_background_task(later)
+        socketio.start_background_task(visit_over)
 
     def _leave_waiting_rooms(player_id):
         """A player gone for good: out of every waiting room (a room left

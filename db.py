@@ -352,23 +352,13 @@ def _clean_name(name):
     return name
 
 
-GUEST_NAME_HELD = timedelta(hours=24)       # a guest's name stays theirs this long after they leave
-NAME_BACK_IN = timedelta(minutes=10)        # a guest back in time keeps a name an account took meanwhile
-NAME_BACK_IN_GAME = timedelta(hours=1)      # the same, with a started, unfinished game
-
-
-def _seen(player):
-    seen = player.last_seen or player.created_at or _now()
-    return seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
-
-
 def _guests_holding(name, me=None):
-    """The other guests who have this name and were seen in the last
-    GUEST_NAME_HELD (one who is here is seen every SEEN_EVERY)."""
-    since = _now() - GUEST_NAME_HELD
+    """The other guests who have this name: a guest holds it while logged in
+    (a visit; their login ends when they go: lobby_events.GUEST_GRACE, or log out)."""
+    logged_in = db.session.query(SessionModel.token).filter(SessionModel.player_id == PlayerModel.id).exists()
     rows = PlayerModel.query.filter(PlayerModel.password_hash.is_(None), PlayerModel.google_id.is_(None),
-                                    db.func.lower(PlayerModel.name) == name.lower()).all()
-    return [p for p in rows if p is not me and name_key(p.name) == name_key(name) and _seen(p) >= since]
+                                    db.func.lower(PlayerModel.name) == name.lower(), logged_in).all()
+    return [p for p in rows if p is not me and name_key(p.name) == name_key(name)]
 
 
 def _name_in_use(name, me=None):
@@ -386,28 +376,21 @@ def name_suggestion(wanted, me=None):
         n += 1
 
 
-def mark_seen(player_ids):
-    """The players are here now (connect, leave, and every SEEN_EVERY)."""
-    if player_ids:
-        PlayerModel.query.filter(PlayerModel.id.in_(list(player_ids))).update(
-            {PlayerModel.last_seen: _now()}, synchronize_session=False)
-        db.session.commit()
+def end_guest_visits(player_ids):
+    """These guests are gone: their logins end (back, they are new guests),
+    and their names are free. Accounts among them stay logged in."""
+    guests = db.session.query(PlayerModel.id).filter(PlayerModel.id.in_(list(player_ids)),
+                                                     PlayerModel.password_hash.is_(None),
+                                                     PlayerModel.google_id.is_(None))
+    SessionModel.query.filter(SessionModel.player_id.in_(guests.scalar_subquery())).delete(synchronize_session=False)
+    db.session.commit()
 
 
-def lost_name(player, in_game=False):
-    """A guest coming back: must they choose a new name? Yes if an account
-    has theirs and they were away over NAME_BACK_IN (NAME_BACK_IN_GAME in a
-    started game), or another guest took it after their GUEST_NAME_HELD.
-    Returns a free name to suggest, or None."""
-    if player is None or player.is_account:
-        return None
-    gone = _now() - _seen(player)
-    owner = account_by_name(player.name)
-    if owner is not None and owner is not player and gone > (NAME_BACK_IN_GAME if in_game else NAME_BACK_IN):
-        return name_suggestion(player.name, player)
-    if gone > GUEST_NAME_HELD and _guests_holding(player.name, player):
-        return name_suggestion(player.name, player)
-    return None
+def logged_in_guests():
+    """The ids of the guests with a login (after a restart: who may come back)."""
+    rows = db.session.query(SessionModel.player_id).join(PlayerModel, PlayerModel.id == SessionModel.player_id) \
+        .filter(PlayerModel.password_hash.is_(None), PlayerModel.google_id.is_(None)).distinct()
+    return {player_id for (player_id,) in rows}
 
 
 def guest_login(name, token=None):
@@ -418,11 +401,12 @@ def guest_login(name, token=None):
     name = _clean_name(name)
     owner = account_by_name(name)
     current = player_by_token(token)
-    if owner is not None and owner is not current:
+    me = current if current is not None and not current.is_account else None    # (an account here: a new guest)
+    if owner is not None:                # (its own browser too: "Play as guest" there makes a new guest)
         raise AccountError("That name belongs to an account: log in, or choose another name",
-                           name_suggestion(name, current))
-    if _guests_holding(name, current):
-        raise AccountError("That name is taken", name_suggestion(name, current))
+                           name_suggestion(name, me))
+    if _guests_holding(name, me):
+        raise AccountError("That name is taken", name_suggestion(name, me))
     if current is not None and not current.is_account:
         current.name = name
         db.session.commit()
