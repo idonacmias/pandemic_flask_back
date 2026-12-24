@@ -5,7 +5,6 @@ Run from back/:  python -m unittest tests.test_capacity
 """
 import json
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -13,11 +12,11 @@ import unittest
 import urllib.error
 import urllib.request
 from unittest import mock
+from tests.database import test_database   # noqa: E402
 
 _tmp = tempfile.TemporaryDirectory()
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp.name}/test.db"
+os.environ["DATABASE_URL"] = test_database("capacity", _tmp.name)
 os.environ["MAIL_MODE"] = "test"
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import simple_websocket  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
@@ -223,6 +222,20 @@ class RealServerTest(unittest.TestCase):
             capacity.free_idle_places(socketio, capacity.places)
             capacity.free_idle_places(socketio, capacity.places)
         self.assertTrue(socket.closed or socket.closing)
+
+    def test_a_new_password_closes_the_connections_and_only_the_new_login_gets_in(self):
+        _, _, phone = self.ask("/register", {"name": "Vera", "password": "first-pass"})
+        _, _, laptop = self.ask("/login", {"name": "Vera", "password": "first-pass"})
+        sockets = [self.enter(phone), self.enter(laptop)]
+        status, _, new = self.ask("/account/password", {"old": "first-pass", "new": "second-pass"}, phone)
+        self.assertEqual(status, 200)
+        for ws in sockets:
+            with self.assertRaises(simple_websocket.ConnectionClosed):      # (the page then tries again)
+                for _ in range(20):
+                    self.assertIsNotNone(ws.receive(timeout=2), "still open")
+        self.assertFalse(self.connect(phone))
+        self.assertFalse(self.connect(laptop))
+        self.assertTrue(self.enter(new))
 
     def test_no_login_no_connection(self):
         self.assertFalse(self.connect())

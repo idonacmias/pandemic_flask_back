@@ -15,6 +15,8 @@ from dataclasses import asdict
 from flask import request
 
 import db as store
+from lib import alerts, limits
+from lib.capacity import same_home
 from lib.game_logic import ROLES
 from lib.undo import UndoStacks
 
@@ -44,7 +46,13 @@ def store_lobby(lobby_id):
             store.delete_waiting_lobby(lobby_id)
     except Exception as e:       # the lobby still works, it just won't survive a restart
         store.db.session.rollback()
-        print(f"[db] could not store lobby {lobby_id}: {e}")
+        alerts.report("a waiting room could not be stored", e)
+
+
+def why_no_new_room(player_id):
+    """Counts a new room of this player (lib/limits.py): None, or why not."""
+    waiting = sum(lobby.creator_id == player_id and lobby_id not in active_games for lobby_id, lobby in lobbies.items())
+    return limits.take_room(player_id, same_home(request.remote_addr), waiting)
 
 
 def visible_to(lobby, player_id):

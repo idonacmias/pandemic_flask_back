@@ -27,7 +27,7 @@ import db as store                         # noqa: E402
 import games                               # noqa: E402
 import lobby_events                        # noqa: E402
 import server_state as live                # noqa: E402
-from lib import capacity, door, game_events  # noqa: E402
+from lib import capacity, door, game_events, limits  # noqa: E402
 from lib.event_store import apply_patch    # noqa: E402
 from lib.game_actions import MOVES         # noqa: E402
 
@@ -86,6 +86,7 @@ class FaultsTest(unittest.TestCase):
             table.clear()
         live.undo_stacks._stacks.clear()
         lobby_events._chat_times.clear()
+        limits.clear()
         self.ann.send("create_lobby", name="Room", difficulty=4, max_player=3)
         self.room = list(live.lobbies)[-1]
         for c in (self.ann, self.bob):

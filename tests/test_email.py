@@ -1,6 +1,6 @@
 """Email for accounts, in test mode (no SMTP settings: lib/mailer.outbox):
 confirming an address, "forgot my password", the reset link.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import json
 import os
 import re
@@ -68,6 +68,24 @@ class EmailTests(unittest.TestCase):
         self.assertEqual(stranger.post("/password/reset", json={"code": code, "password": "x" * 9}).status_code, 400)
         self.assertEqual(app.test_client().post("/login", json={"name": "Maya", "password": "brand-new-pass"}).status_code, 200)
 
+    def test_a_new_password_ends_the_links_sent_before(self):
+        """Someone who knew the old password may have asked for a link to their own address."""
+        b = self.account("Nina", "nina@example.com")
+        app.test_client().post("/account/email/confirm", json={"code": code_in(mailer.outbox[-1], "confirm-email")})
+        for by_reset in (False, True):
+            password = "second-pass" if by_reset else "first-pass"
+            routes.account_mail.limit.sent.clear()
+            b.post("/account/email", json={"email": "thief@example.com", "password": password})
+            link = code_in(mailer.outbox[-1], "confirm-email")
+            if by_reset:
+                b.post("/password/forgot", json={"name": "Nina"})
+                r = b.post("/password/reset", json={"code": code_in(mailer.outbox[-1], "reset-password"), "password": "third-pass"})
+            else:
+                r = b.post("/account/password", json={"old": "first-pass", "new": "second-pass"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(b.post("/account/email/confirm", json={"code": link}).status_code, 400)
+            self.assertEqual(b.get("/me").get_json()["email"], "nina@example.com")
+
     def test_forgot_says_the_same_whoever_asks(self):
         self.account("NoMail")                                   # an account without an email
         b = app.test_client()
@@ -99,7 +117,7 @@ class EmailTests(unittest.TestCase):
     def test_only_emails_that_go_out_count(self):
         c = app.test_client()
         c.post("/register", json={"name": "Clumsy", "password": "12345678"})
-        for _ in range(5):                                        # a wrong password, a taken name
+        for _ in range(4):                                        # a wrong password, a taken name
             c.post("/account/email", json={"email": "clumsy@example.com", "password": "wrong"})
             app.test_client().post("/register", json={"name": "Clumsy", "password": "12345678", "email": "clumsy@example.com"})
         self.assertEqual(c.post("/account/email", json={"email": "clumsy@example.com", "password": "12345678"}).status_code, 200)

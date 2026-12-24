@@ -1,6 +1,6 @@
 """Rooms and who is at the table: private rooms, the ready check, kicking,
 watching a game, playing for an absent player, taking over a seat, rematch.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import os
 import tempfile
 import time
@@ -15,6 +15,7 @@ import db as store                        # noqa: E402
 import server_state                       # noqa: E402
 import lobby_events                       # noqa: E402
 import games                              # noqa: E402
+import replay as replays                  # noqa: E402
 from tools.verify_games import verify_record  # noqa: E402
 os.environ.pop("DATABASE_URL", None)
 
@@ -459,6 +460,19 @@ class TableTests(unittest.TestCase):
             self.assertEqual([c["name"] for c in state(room)["infection_cards"][:6]], names)
         replay = ann.http.get(f"/replay/{room}").get_json()
         self.assertEqual((replay["undone"], replay["steps"]), (2, []))
+        # played again, and kept: the replay tells nobody the order while the game goes on
+        seer.emit("play_event", lobby_id=room, card="Forecast")
+        seer.emit("arrange_forecast", lobby_id=room, order=names[::-1])
+        for c in (ann, bob):
+            steps = c.http.get(f"/replay/{room}").get_json()["steps"]
+            self.assertEqual([(s["event"], s["data"]) for s in steps],
+                             [("play_event", {"card": "Forecast"}), ("arrange_forecast", {})])
+        with app.app_context():
+            record = store.db.session.get(store.GameRecordModel, room)
+            record.status = "lost"                              # (over, not saved: nothing left to spoil)
+            with app.test_request_context():
+                steps = replays.replay_response(record).get_json()["steps"]
+            self.assertEqual(steps[-1]["data"], {"order": names[::-1]})
         with app.app_context():
             self.assertEqual(verify_record(store.db.session.get(store.GameRecordModel, room))[1], [])
 

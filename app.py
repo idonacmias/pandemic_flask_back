@@ -19,10 +19,13 @@ Settings (environment variables):
   RENDER_EXTERNAL_URL  (set by Render) the default for FRONTEND_ORIGINS
   MAX_PLAYERS       players connected at once (30; lib/capacity.py)
   PLAYERS_PER_ADDRESS   of them, from one internet address (5)
+  NEW_PLAYERS_PER_HOUR, ROOMS_PER_HOUR
+                    from one internet address (30, 20; lib/limits.py)
   PORT, THREADS     the production server (gunicorn.conf.py)
   BREVO_API_KEY, MAIL_FROM, SMTP_USER, SMTP_PASSWORD, MAIL_FROM_NAME, SMTP_HOST,
   SMTP_PORT, MAIL_MODE
                     sending email (password reset): see lib/mailer.py and .env.example
+  ERROR_EMAIL       errors of the server are emailed there (lib/alerts.py)
   PUBLIC_URL        where the game's pages are, for the links in emails and
                     the way back from Google (default: the first address in FRONTEND_ORIGINS)
   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
@@ -45,13 +48,15 @@ from db import database_url, init_db, upgrade_database
 from games import restore_games, cleanup_every_day
 from lobby_events import register_lobby_events, forget_absent_players
 from routes import register_routes
-from lib import capacity, door
+from lib import alerts, capacity, door
+from lib.headers import SafeHeaders
 from lib.locking import serialize_handlers
 from lib.serve_front import FrontAndApi
 from lib.game_events import register_game_events
 
 
 def create_app():
+    alerts.watch_background()
     app = Flask(__name__)
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     app.config["MAX_CONTENT_LENGTH"] = capacity.MAX_MESSAGE      # a larger request: 413, unread
@@ -74,6 +79,7 @@ def create_app():
     if os.environ.get("STATIC_DIR"):
         # production: the built frontend at /, this server under /api
         app.wsgi_app = FrontAndApi(app.wsgi_app, os.environ["STATIC_DIR"])
+    app.wsgi_app = SafeHeaders(app.wsgi_app)             # (the pages' answers too)
     hops = int(os.environ.get("TRUST_PROXY") or 0)
     if hops:
         # Behind that many reverse proxies (Render: 1): the player's real

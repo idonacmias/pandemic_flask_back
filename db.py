@@ -27,6 +27,7 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
+from lib import alerts, names
 from lib.event_store import apply_patch, state_hash
 from lib.google_login import owns_email, verified_email
 from lib.schema import rename_game
@@ -99,7 +100,7 @@ class PlayerModel(db.Model):
 
     id = db.Column(db.String(36), primary_key=True)
     name = db.Column(db.String(80), nullable=False)
-    name_key = db.Column(db.String(80), unique=True, index=True)    # accounts only: the name, lower-cased
+    name_key = db.Column(db.String(80), unique=True, index=True)    # accounts only: lib/names.key of the name
     password_hash = db.Column(db.String(255))                       # None: a guest, or an account that logs in with Google only
     email = db.Column(db.String(254))                               # confirmed address, for password resets
     email_key = db.Column(db.String(254), unique=True, index=True)  # the same, lower-cased
@@ -324,13 +325,17 @@ class AccountError(ValueError):
         self.suggestion = suggestion
 
 
+class WrongPassword(AccountError):
+    """(The routes count these: routes.password_try.)"""
+
+
 NAME_MAX = 32
 PASSWORD_MIN = 8
 PASSWORD_MAX = 200
 
 
-def name_key(name):
-    return " ".join(name.split()).casefold()
+NAME_KEY_MAX = 80      # (of the column: one character may stand for many)
+name_key = names.key
 
 
 def player_name(player_id):
@@ -344,10 +349,10 @@ def account_by_name(name):
 
 
 def _clean_name(name):
-    name = " ".join((name or "").split())
+    name = names.clean(name)
     if not name:
         raise AccountError("Name is required")
-    if len(name) > NAME_MAX:
+    if len(name) > NAME_MAX or len(name_key(name)) > NAME_KEY_MAX:
         raise AccountError(f"Name: at most {NAME_MAX} characters")
     return name
 
@@ -369,7 +374,7 @@ def _name_in_use(name, me=None):
 
 def name_suggestion(wanted, me=None):
     """A free name like the wanted one: Bob2, Bob3..."""
-    base, n = " ".join(str(wanted or "").split())[:NAME_MAX] or "Player", 2
+    base, n = names.clean(str(wanted or ""))[:NAME_MAX] or "Player", 2
     while True:
         name = f"{base[:NAME_MAX - len(str(n))].rstrip()}{n}"
         if not _name_in_use(name, me):
@@ -465,9 +470,9 @@ def account_login(name_or_email, password):
     player = next((p for p in found if p.password_hash and check_password_hash(p.password_hash, password or "")), None)
     if player is None:
         if found and all(p.password_hash is None for p in found):
-            raise AccountError("This account logs in with Google")
-        raise AccountError("Wrong email or password. An email works only after you confirm it: until then, use your name"
-                           if is_email else "Wrong name or password")
+            raise WrongPassword("This account logs in with Google")
+        raise WrongPassword("Wrong email or password. An email works only after you confirm it: until then, use your name"
+                            if is_email else "Wrong name or password")
     token = _new_session(player)
     db.session.commit()
     return player, token
@@ -475,13 +480,24 @@ def account_login(name_or_email, password):
 
 def change_password(player, old, new):
     """A new password; the old one must be given, unless the account had none
-    (it logs in with Google: then this adds a password)."""
+    (it logs in with Google: then this adds a password). Every login ends, on
+    all devices (someone else may be in); returns a new one for this browser."""
     if player.password_hash is not None and not check_password_hash(player.password_hash, old or ""):
-        raise AccountError("Wrong password")
+        raise WrongPassword("Wrong password")
     if not PASSWORD_MIN <= len(new or "") <= PASSWORD_MAX:
         raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
-    player.password_hash = generate_password_hash(new)
+    token = _set_password(player, new)
     db.session.commit()
+    return token
+
+
+def _set_password(player, password):
+    """The new password ends every login, and every link sent before (whoever
+    knew the old one may have asked for one to their own address). Returns a new login."""
+    player.password_hash = generate_password_hash(password)
+    SessionModel.query.filter_by(player_id=player.id).delete()
+    EmailTokenModel.query.filter_by(player_id=player.id).delete()
+    return _new_session(player)
 
 
 # ── Email: confirming an address, resetting a password ──────────────────────
@@ -538,7 +554,7 @@ def ask_to_confirm_email(player, email, password=None):
     if not player.is_account:
         raise AccountError("Guests have no password: create an account")
     if password is not None and player.password_hash is not None and not check_password_hash(player.password_hash, password):
-        raise AccountError("Wrong password")
+        raise WrongPassword("Wrong password")
     email = (email or "").strip()
     if len(email) > EMAIL_MAX or not _EMAIL.match(email):
         raise AccountError("That doesn't look like an email address")
@@ -584,9 +600,7 @@ def reset_password(code, password):
         raise AccountError(f"Password: at least {PASSWORD_MIN} characters")
     row = _use_link_code(code, "reset")
     player = db.session.get(PlayerModel, row.player_id)
-    player.password_hash = generate_password_hash(password)
-    SessionModel.query.filter_by(player_id=player.id).delete()
-    token = _new_session(player)
+    token = _set_password(player, password)
     db.session.commit()
     return player, token
 
@@ -594,7 +608,9 @@ def reset_password(code, password):
 def _free_name(wanted):
     """An account name from a Google name: the name itself, or with a
     number added ("Dana 2") when an account has it already."""
-    base = " ".join(str(wanted or "").split())[:NAME_MAX].strip() or "Player"
+    base = names.clean(str(wanted or ""))[:NAME_MAX].strip() or "Player"
+    while len(name_key(base)) > NAME_KEY_MAX - 5:        # (room for a number)
+        base = base[:-1]
     name, n = base, 1
     while account_by_name(name) is not None:
         n += 1
@@ -615,7 +631,7 @@ def ask_to_connect_google(player, password):
     if player.google_id is not None:
         raise AccountError("Google is connected already")
     if player.password_hash is not None and not check_password_hash(player.password_hash, password or ""):
-        raise AccountError("Wrong password")
+        raise WrongPassword("Wrong password")
     code = _new_link_code(player, "google", GOOGLE_LINK_MINUTES)
     db.session.commit()
     return code
@@ -1058,7 +1074,7 @@ def unfinished_games():
         try:
             games.append(rebuild_game(record))
         except LookupError as e:
-            print(f"[db] could not restore: {e}")
+            alerts.report("an unfinished game could not be restored", e)
     return games
 
 

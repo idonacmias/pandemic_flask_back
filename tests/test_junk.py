@@ -6,7 +6,8 @@ After each one:
      the mark may be in no table (all of them are searched, new ones too)
 and at the end 4. the server still works.
 
-Run from back/:  python -m unittest tests.test_junk
+Run from back/:  [JUNK_SEED=1] python -m unittest tests.test_junk
+(JUNK_SEED: other messages than every time)
 """
 import hashlib
 import json
@@ -30,6 +31,7 @@ os.environ["MAIL_MODE"] = "test"           # never real email from the tests (li
 from app import app, socketio              # noqa: E402  (after DATABASE_URL)
 import db as store                         # noqa: E402
 import lobby_events                        # noqa: E402
+from lib import limits                    # noqa: E402
 import routes                              # noqa: E402
 import server_state                        # noqa: E402
 from lib import door, forms                # noqa: E402
@@ -55,7 +57,8 @@ class Client:
         """True if it was refused."""
         self.io.get_received()
         self.io.emit(event, data)
-        return any(m["name"] in ("error", "game_error", "game_closed") for m in self.io.get_received())
+        self.heard = self.io.get_received()
+        return any(m["name"] in ("error", "game_error", "game_closed") for m in self.heard)
 
 
 tables = MetaData()
@@ -77,7 +80,7 @@ def live():
 
 class JunkTest(unittest.TestCase):
     def setUp(self):
-        self.random = random.Random(2026)
+        self.random = random.Random(int(os.environ.get("JUNK_SEED") or 2026))
         self.number = 0
 
     def junk(self, field):
@@ -116,8 +119,12 @@ class JunkTest(unittest.TestCase):
         self.assertNotIn("\\ud800", text)
 
     def new_game(self, ann, bob):
-        ann.send("create_lobby", {"name": "Game", "difficulty": 4, "max_player": 4})
-        room = list(server_state.lobbies)[-1]
+        limits.clear()
+        with mock.patch.object(limits, "ROOMS_WAITING", 10 ** 6):        # (the junk made rooms of hers too)
+            ann.send("create_lobby", {"name": "Game", "difficulty": 4, "max_player": 4})
+        made = [m["args"][0] for m in ann.heard if m["name"] in ("lobby_created", "error")]
+        self.assertIn("id", made[0], made)
+        room = made[0]["id"]
         for c in (ann, bob):
             c.send("join_lobby", {"lobby_id": room})
         bob.send("set_ready", {"lobby_id": room, "ready": True})
@@ -191,6 +198,7 @@ class JunkTest(unittest.TestCase):
             data = {"lobby_id": room, "name": "Room", "difficulty": 4, "max_player": 2, field: self.junk(field)}
             before = (rows(), live())
             lobby_events._chat_times.clear()
+            limits.clear()
             self.check((event, str(data)[:300]), self.random.choice([cat, dan]).send(event, data), before)
         self.assertEqual(server_state.lobbies[room].members, [cat.id, dan.id])
 

@@ -14,6 +14,8 @@ services:
         sync: false
       - key: MAIL_FROM           # the sender address confirmed in Brevo
         sync: false
+      - key: ERROR_EMAIL         # your address: the server's errors are emailed there
+        sync: false
       - key: TRUST_PROXY         # Render's proxy: the player's address from X-Forwarded-For
         value: "1"
       - key: COOKIE_SECURE

@@ -1,10 +1,12 @@
 """Unique names, simulated. Every run plays a full table of cases, each one
 on purpose, in a random order (--seed) between random moves of many players:
 
-  * 300 name cases: every way to want a name (WANTERS) x everything that can
+  * 420 name cases: every way to want a name (WANTERS) x everything that can
     be true of that name (HOLDERS) x how it is typed (SPELLINGS)
-  * 20 own-name cases: wanting the name one has already, in every spelling
-  * 5 log in cases: an account's name and password, in every spelling
+  * 28 own-name cases: wanting the name one has already, in every spelling
+  * 7 log in cases: an account's name and password, in every spelling
+  * 9 new password cases: right, wrong or too short, while another device is
+    in a game, away or logged out
   * 12 others: refresh, leave, come back, log out, start a game
 
 Every answer of the server is checked twice: against the table and against a
@@ -38,12 +40,19 @@ NAMES = ["Ann", "ann", "ANN", "Bob", "bob", "Dana", "DANA", "Eli", "Gil", "Noa",
 PASSWORD = "secret-pass"
 
 
+# Two of the many ways to fake a name (all of them: tests/test_names.py)
+RUSSIAN = str.maketrans("aeocpxABEKMHOPCTX", "\u0430\u0435\u043e\u0441\u0440\u0445"
+                        "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425")
+ENGLISH = {theirs: ours for ours, theirs in RUSSIAN.items()}
+INVISIBLE = str.maketrans("", "", "\u200b\u202e\u3164")
+
+
 def key(name):
-    return " ".join(name.split()).casefold()
+    return clean(name).translate(ENGLISH).casefold()
 
 
 def clean(name):
-    return " ".join(name.split())
+    return " ".join(name.translate(INVISIBLE).split())
 
 
 # ── The table of cases ───────────────────────────────────────────────────────
@@ -77,6 +86,8 @@ SPELLINGS = {
     "small letters": str.lower,
     "spaces around": lambda name: f"  {name} ",
     "spaces inside": lambda name: name.replace(" ", "   "),
+    "Russian lookalikes": lambda name: name.translate(RUSSIAN),
+    "invisible characters": lambda name: "\u202e" + "\u200b".join(name) + "\u3164",
 }
 # Wanting the name one has: a guest may, an account's name is taken (in its own browser too)
 OWN = {"guest renames": True, "guest signs up": True, "account plays as guest": False, "account's browser signs up": False}
@@ -86,7 +97,9 @@ OWN_CASES = [(w, "own", s) for w in OWN for s in SPELLINGS]
 OTHER_CASES = [*[(what, kind) for what in ("refresh", "leave", "come back", "log out") for kind in ("guest", "account")],
                *[("game", a, b) for a in ("guest", "account") for b in ("guest", "account")]]
 LOGIN_CASES = [("log in with the password", s) for s in SPELLINGS]
-CASES = NAME_CASES + OWN_CASES + LOGIN_CASES + OTHER_CASES
+PASSWORD_CASES = [("new password", how, other) for how in ("right", "wrong", "too short")
+                  for other in ("other device here", "other device away", "other device logged out")]
+CASES = NAME_CASES + OWN_CASES + LOGIN_CASES + PASSWORD_CASES + OTHER_CASES
 
 
 def expected(wanter, has):
@@ -102,6 +115,8 @@ class CaseFailed(Exception):
 class Sim:
     def __init__(self, app, socketio, store, server_state, players, seed):
         self.app, self.socketio, self.store, self.server_state = app, socketio, store, server_state
+        from lib import limits
+        self.limits = limits
         self.random = random.Random(seed)
         self.n = players
         self.people = []              # the model: {kind, name, id, http, io}; http None: gone for good
@@ -292,6 +307,7 @@ class Sim:
             if len(here) < 2:
                 return
             a, b = self.random.sample(here, 2)
+        self.limits.clear()                                      # (this is about names, not how much one may make)
         a["io"].emit("create_lobby", {"name": "Sim", "difficulty": 4, "max_player": 2})
         room = next(m["args"][0]["id"] for m in a["io"].get_received() if m["name"] == "lobby_created")
         a["io"].emit("join_lobby", {"lobby_id": room})
@@ -412,6 +428,42 @@ class Sim:
         self.check(p["http"].get("/me").status_code == 200, f"{' / '.join(case)}: the first device was logged out")
         self.played[case] += 1
 
+    def play_password_case(self, case, tag):
+        """An account changes its password: every other login ends, unless it was refused."""
+        _, how, state = case
+        what, new = " / ".join(case), "another-pass"
+        p = self.add("account", f"Zoé {tag}")
+        other, stolen = self.app.test_client(), self.app.test_client()
+        cookie = self.store.SESSION_COOKIE
+        stolen.set_cookie(cookie, p["http"].get_cookie(cookie).value)      # a copy of this browser's login
+        self.check(other.post("/login", json={"name": p["name"], "password": PASSWORD}).status_code == 200,
+                   f"{what}: the other device can't log in")
+        if state != "other device logged out":
+            io = self.socketio.test_client(self.app, flask_test_client=other)
+            if state == "other device away":
+                io.disconnect()
+        else:
+            other.post("/logout")
+
+        def connections():
+            return sum(q.player_id == p["id"] for q in self.server_state.players.values())
+
+        before = connections()
+        ok, other_in = how == "right", state != "other device logged out"
+        r = p["http"].post("/account/password", json={"old": "not-the-one" if how == "wrong" else PASSWORD,
+                                                      "new": "short" if how == "too short" else new})
+        self.check(r.status_code == (200 if ok else 400), f"{what}: {r.status_code} {r.get_json()}")
+        for who, client, stays in (("this browser", p["http"], True), ("the other device", other, other_in and not ok),
+                                   ("the copied login", stolen, not ok)):
+            self.check((client.get("/me").status_code == 200) == stays, f"{what}: {who} logged in should be {stays}")
+        self.check(connections() == (0 if ok else before), f"{what}: {connections()} of {before} connections are open")
+        for password, works in ((PASSWORD, not ok), (new, ok)):
+            r = self.app.test_client().post("/login", json={"name": p["name"], "password": password})
+            self.check((r.status_code == 200) == works, f"{what}: logging in with {password!r}: {r.status_code}")
+        self.connect(p)                                                    # (the page comes back by itself)
+        self.check(connections() == (1 if ok else before + 1), f"{what}: this browser can't connect again")
+        self.played[case] += 1
+
     def play_other_case(self, case, tag):
         what, *kinds = case
         people = [self.add(kind, f"Other{i} {tag}") for i, kind in enumerate(kinds)]
@@ -431,7 +483,7 @@ class Sim:
         tag = "".join(chr(ord("a") + int(d)) for d in str(number))   # letters: a suggestion adds a number
         first = len(self.people)
         try:
-            (self.play_login_case if case in LOGIN_CASES else self.play_other_case if case in OTHER_CASES
+            (self.play_login_case if case in LOGIN_CASES else self.play_password_case if case in PASSWORD_CASES else self.play_other_case if case in OTHER_CASES
              else self.play_name_case)(case, tag)
         except CaseFailed as e:
             self.check(False, f"{' / '.join(case)}: {e}")
@@ -522,6 +574,7 @@ def main():
     print(f"\n{sum(seen.values())} actions, {len(seen)} combinations")
     print(f"{len(CASES) - len(missing)} of {len(CASES)} cases played: {len(NAME_CASES)} names, {len(OWN_CASES)} own name, "
           f"{len(LOGIN_CASES)} log in, "
+          f"{len(PASSWORD_CASES)} new password, "
           f"{len(OTHER_CASES)} others; {len(problems)} problems")
     for c in missing:
         print(f"NOT PLAYED: {' / '.join(c)}")

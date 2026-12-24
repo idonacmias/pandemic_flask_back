@@ -31,6 +31,7 @@ from flask import request
 from werkzeug.http import parse_cookie
 
 import db as store
+from lib import alerts
 
 MAX_PLAYERS = int(os.environ.get("MAX_PLAYERS") or 30)
 PER_ADDRESS = int(os.environ.get("PLAYERS_PER_ADDRESS") or 5)
@@ -222,6 +223,18 @@ def free_idle_places(socketio, places):
                 socket.close(wait=False) # last messages any more, and waiting for that never ends)
 
 
+def close_connections(socketio, sids):
+    """End these live connections. Not a goodbye (server.disconnect): the
+    pages try again by themselves, and get in if their login still counts."""
+    server = socketio.server
+    for sid in sids:
+        socket = server.eio.sockets.get(server.manager.eio_sid_from_sid(sid, "/"))
+        if socket is not None:
+            socket.close(wait=False)     # (free_idle_places says why)
+        else:
+            server.disconnect(sid)       # (closed already, or a test's client)
+
+
 def look_around_often(socketio, places):
     """In the background: free_idle_places every LOOK_EVERY seconds."""
     def loop():
@@ -230,7 +243,7 @@ def look_around_often(socketio, places):
             try:
                 free_idle_places(socketio, places)
             except Exception as e:       # try again at the next look
-                print(f"[places] {e}")
+                alerts.report("looking for idle players failed", e)
     socketio.start_background_task(loop)
 
 

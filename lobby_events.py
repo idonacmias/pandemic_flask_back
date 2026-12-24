@@ -17,7 +17,7 @@ from lib.game_logic import ROLES
 from lib.locking import STATE_LOCK
 from lib.payload import clean
 from server_state import (players, lobbies, active_games, chat_history, cookie_player, store_lobby,
-                          emit_lobbies, room_payload, sids_of, watchers, emit_presence)
+                          emit_lobbies, room_payload, sids_of, watchers, emit_presence, why_no_new_room)
 
 # Limits for what players send
 LOBBY_NAME_MAX = 40
@@ -145,6 +145,11 @@ def register_lobby_events(socketio):
             return
         if wanted.max_player not in PLAYER_COUNTS:
             emit("error", {"msg": "Players: 2 to 4"})
+            return
+
+        why = why_no_new_room(admin_player.player_id)
+        if why is not None:
+            emit("error", {"msg": why})
             return
 
         lobby_id = str(uuid.uuid4())

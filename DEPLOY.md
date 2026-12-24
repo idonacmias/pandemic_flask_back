@@ -44,10 +44,11 @@ first; marking one "Not spam" helps. A domain of your own fixes it for good
 
 1. Sign up with GitHub and allow Render to see the `pandemic_flask_back` repository.
 2. **New → Blueprint**, pick `pandemic_flask_back` and the branch to run. Render
-   reads `render.yaml` and asks for the three secret settings:
+   reads `render.yaml` and asks for the four settings:
    - `DATABASE_URL`: Neon's connection string (step 2)
    - `BREVO_API_KEY`: Brevo's key (step 3)
    - `MAIL_FROM`: the sender address confirmed in Brevo
+   - `ERROR_EMAIL`: your own address, where the server's errors are emailed
 3. Create it. The first build takes a few minutes. The game is then at
    `https://pandemic-game.onrender.com` (or a similar name: Render shows it).
    Pick the same region as Neon if Render asks.

@@ -3,13 +3,15 @@ TEST_POSTGRES (a PostgreSQL server's address, e.g.
 postgresql://postgres@127.0.0.1:5433/postgres) a new, empty PostgreSQL
 database on that server, made for it (an older one of that name is dropped):
 
-    TEST_POSTGRES=postgresql://... uv run python -m unittest discover tests
+    TEST_POSTGRES=postgresql://... uv run python -m tools.run_tests
 """
 import functools
 import os
 
 import werkzeug.security
 
+# All the tests' players are on this computer: no limit for one address (tests/test_limits.py has the real ones)
+os.environ["NEW_PLAYERS_PER_HOUR"] = os.environ["ROOMS_PER_HOUR"] = "1000000"
 os.environ["CRASH_LOUDLY"] = "1"          # a bug in a handler fails the test (lib/door.py)
 REAL_HASH = werkzeug.security.generate_password_hash
 # Passwords are scrambled slowly on purpose; the tests make hundreds: the same, with one round.

@@ -7,6 +7,7 @@ from dataclasses import asdict, fields
 
 import db as store
 from classes import Lobby
+from lib import alerts
 from lib.event_store import make_diff
 from lib.game_logic import new_game_state, public_view, move_options
 from server_state import (players, lobbies, active_games, undo_stacks, store_lobby, chat_history,
@@ -33,7 +34,7 @@ def record_start(game, inputs):
     except Exception as e:          # never lose the live game because of the DB
         store.db.session.rollback()
         _needs_snapshot.add(game["lobby_id"])
-        print(f"[db] could not record game {game.get('lobby_id')}: {e}")
+        alerts.report("a new game could not be recorded", e)
 
 
 def record_change(game, event, player_id, data, before):
@@ -55,14 +56,14 @@ def record_change(game, event, player_id, data, before):
     except Exception as e:
         store.db.session.rollback()
         _needs_snapshot.add(lobby_id)
-        print(f"[db] could not record event #{seq} of game {lobby_id}: {e}")
+        alerts.report("a move could not be recorded", e)
         return
     if game["game_state"]["status"] != "playing":      # the game just ended
         try:
             store.save_game_stats(store.db.session.get(store.GameRecordModel, lobby_id))
         except Exception as e:      # the game is saved; its statistics can be redone (backfill)
             store.db.session.rollback()
-            print(f"[db] could not save the statistics of game {lobby_id}: {e}")
+            alerts.report("the statistics of a game could not be saved", e)
 
 
 CLEANUP_EVERY = 24 * 3600      # seconds
@@ -96,7 +97,7 @@ def cleanup_every_day(app, socketio):
                     cleanup_old_games()
                 except Exception as e:          # try again tomorrow
                     store.db.session.rollback()
-                    print(f"[db] the cleanup of old games failed: {e}")
+                    alerts.report("the daily cleanup of old games failed", e)
     socketio.start_background_task(loop)
 
 

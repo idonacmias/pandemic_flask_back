@@ -1,69 +1,25 @@
 """The HTTP routes: login with a cookie, the lobby list, replays and share links."""
 import os
 import secrets
-import threading
-import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
 from flask import jsonify, redirect, request
 
 import db as store
-from lib import account_mail, capacity, google_login
+from lib import account_mail, capacity, google_login, limits
 from lib.forms import free_text, read
+from lib.limits import FailureLimit
 from games import get_game, public_game
 from lib.locking import STATE_LOCK, locked
 from replay import replay_response
-from server_state import (cookie_player, lobbies_payload, lobbies, active_games, game_player_ids, is_closed,
+from server_state import (cookie_player, lobbies_payload, sids_of, lobbies, active_games, game_player_ids, is_closed,
                           why_not_see)
 
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE") == "1"
 GOOGLE_COOKIE = "pandemic_google"      # state, PKCE verifier and where to go back, while at Google
 GOOGLE_MINUTES = 10
-
-
-class FailureLimit:
-    """At most `tries` failures per key (address + account name) in `window`
-    seconds; then the key waits until the oldest failure is old enough."""
-
-    def __init__(self, tries=5, window=300):
-        self.tries, self.window, self.failures = tries, window, {}
-        self._lock = threading.RLock()
-
-    def _recent(self, key):
-        now = time.monotonic()
-        recent = [t for t in self.failures.get(key, []) if now - t < self.window]
-        if recent:
-            self.failures[key] = recent
-        else:
-            self.failures.pop(key, None)      # (only keys with recent failures are kept)
-        return recent
-
-    def failed(self, key):
-        with self._lock:
-            self.failures[key] = self._recent(key) + [time.monotonic()]
-
-    def blocked(self, key):
-        with self._lock:
-            return len(self._recent(key)) >= self.tries
-
-    def take(self, key):
-        """Count a try before it is checked, so that many at the same moment
-        can't slip through: False if the key must wait. If the try turns out
-        fine: give_back."""
-        with self._lock:
-            if self.blocked(key):
-                return False
-            self.failed(key)
-            return True
-
-    def give_back(self, key):
-        with self._lock:
-            recent = self._recent(key)
-            if recent:
-                recent.pop()
-            if not recent:
-                self.failures.pop(key, None)
 
 
 @dataclass
@@ -78,9 +34,38 @@ class AccountForm:
     lang: str | None = None
 
 
-login_limit = FailureLimit()                         # wrong passwords: per address and account name
-address_limit = FailureLimit(tries=20, window=3600)  # wrong passwords: per address, all names together
+# Wrong passwords. By name and address at the login, by account where one that
+# is logged in gives its password; and an hour's limit, by address and by account.
+login_limit = FailureLimit()
+address_limit = FailureLimit(tries=20, window=3600)
 reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address and per account name
+
+
+class TooManyTries(store.AccountError):
+    pass
+
+
+@contextmanager
+def password_try(key, *hourly):
+    """Around a check of a password: counts the try, and takes it back unless
+    the password was wrong. Raises TooManyTries when it is not to be checked."""
+    taken = []
+    wrong = False
+    try:
+        for limit, k in [(login_limit, key), *((address_limit, k) for k in hourly)]:
+            if not limit.take(k):
+                if limit is login_limit:
+                    raise TooManyTries("Too many tries: wait a few minutes")
+                raise TooManyTries("Too many wrong passwords: try again in an hour")
+            taken.append((limit, k))
+        yield
+    except store.WrongPassword:
+        wrong = True
+        raise
+    finally:
+        if not wrong:
+            for limit, k in taken:
+                limit.give_back(k)
 
 
 def clear_login_limits():
@@ -111,33 +96,49 @@ def register_routes(app):
         token = request.cookies.get(store.SESSION_COOKIE)
         try:
             if password is None:
-                return _logged_in(*store.guest_login(name, token))
+                with _new_player(cookie_player()):
+                    return _logged_in(*store.guest_login(name, token))
             address = capacity.same_home(request.remote_addr)
-            key = (address, store.name_key(name))
-            if not login_limit.take(key):
-                return jsonify({"error": "Too many tries: wait a few minutes"}), 429
-            if not address_limit.take(address):
-                login_limit.give_back(key)
-                return jsonify({"error": "Too many wrong passwords: try again in an hour"}), 429
-            wrong = False
-            try:
+            with password_try((address, store.name_key(name)), address):
                 return _logged_in(*store.account_login(name, password))
-            except store.AccountError:
-                wrong = True
-                raise
-            finally:
-                if not wrong:                   # a correct login (or an error of ours) isn't counted
-                    login_limit.give_back(key)
-                    address_limit.give_back(address)
         except store.AccountError as e:
             return _refused(e)
+
+    @contextmanager
+    def _new_player(current):
+        """Around making a guest or an account: counts a new player (not a guest
+        of this browser who changes), unless it was refused (lib/limits.py)."""
+        if current is not None and not current.is_account:
+            yield
+            return
+        address = capacity.same_home(request.remote_addr)
+        if not limits.new_players.take(address):
+            raise TooManyTries(limits.TOO_MANY_PLAYERS)
+        try:
+            yield
+        except Exception:
+            limits.new_players.give_back(address)
+            raise
 
     def _refused(e):
         """An AccountError's answer: the message, and a free name if it has one."""
         answer = {"error": str(e)}
         if e.suggestion:
             answer["suggestion"] = e.suggestion
-        return jsonify(answer), 400
+        return jsonify(answer), 429 if isinstance(e, TooManyTries) else 400
+
+    def _current_password(player):
+        """Around a check of the logged-in account's own password."""
+        account = ("account", player.id)
+        return password_try(account, account, capacity.same_home(request.remote_addr))
+
+    def _logged_in_only_here(player, token):
+        """After a new password: this browser's new login. The live connections
+        opened with the old ones are closed; this browser's come back."""
+        with STATE_LOCK:
+            sids = sids_of(player.id)
+        capacity.close_connections(app.extensions["socketio"], sids)
+        return _logged_in(player, token)
 
     @app.route("/register", methods=["POST"])
     def http_register():
@@ -151,8 +152,9 @@ def register_routes(app):
         try:
             if email:                                   # check it before making the account
                 store.ask_to_confirm_email_check(email)
-            player, token = store.create_account(body.name or "", body.password or "",
-                                                 request.cookies.get(store.SESSION_COOKIE))
+            with _new_player(cookie_player()):
+                player, token = store.create_account(body.name or "", body.password or "",
+                                                     request.cookies.get(store.SESSION_COOKIE))
             if email:
                 email, code = store.ask_to_confirm_email(player, email)
                 account_mail.send_confirm(email, code, body.lang)
@@ -163,7 +165,8 @@ def register_routes(app):
 
     @app.route("/account/password", methods=["POST"])
     def http_change_password():
-        """{old, new}: change the password of the logged-in account."""
+        """{old, new}: change the password of the logged-in account. Logs out
+        every other device."""
         player = cookie_player()
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
@@ -173,10 +176,11 @@ def register_routes(app):
             return jsonify({"error": "For safety, log in with Google again first"}), 403
         body = _body()
         try:
-            store.change_password(player, body.old, body.new)
+            with _current_password(player):
+                token = store.change_password(player, body.old, body.new)
         except store.AccountError as e:
-            return jsonify({"error": str(e)}), 400
-        return jsonify({"ok": True})
+            return _refused(e)
+        return _logged_in_only_here(player, token)
 
     def _owner_checked(player):
         """An account with a password gives it for changes like these; one
@@ -216,7 +220,9 @@ def register_routes(app):
         return request.url_root.rstrip("/") + "/auth/google/callback"
 
     def _safe_path(path):
-        return path if isinstance(path, str) and path.startswith("/") and not path.startswith("//") else "/lobbies"
+        """A page of ours, or the lobbies. (Browsers read \\ as /, and leave out tabs.)"""
+        ours = isinstance(path, str) and path.startswith("/") and not path.startswith("//")
+        return path if ours and "\\" not in path and path.isprintable() else "/lobbies"
 
     def _to_page(path, error=None):
         """Back to the game's pages (PUBLIC_URL, as in the emails): to `path`,
@@ -233,9 +239,10 @@ def register_routes(app):
         if player is None:
             return jsonify({"error": "Not logged in"}), 401
         try:
-            return jsonify({"code": store.ask_to_connect_google(player, _body().password or "")})
+            with _current_password(player):
+                return jsonify({"code": store.ask_to_connect_google(player, _body().password or "")})
         except store.AccountError as e:
-            return jsonify({"error": str(e)}), 400
+            return _refused(e)
 
     @app.route("/auth/google/start", methods=["GET"])
     def http_google_start():
@@ -291,10 +298,11 @@ def register_routes(app):
         if counted is None:
             return jsonify({"error": account_mail.TOO_MANY}), 429
         try:
-            email, code = store.ask_to_confirm_email(player, email, body.password or "")
+            with _current_password(player):
+                email, code = store.ask_to_confirm_email(player, email, body.password or "")
         except store.AccountError as e:
             account_mail.limit.give_back(counted)
-            return jsonify({"error": str(e)}), 400
+            return _refused(e)
         account_mail.send_confirm(email, code, body.lang)
         return jsonify({"sent_to": email})
 
@@ -330,7 +338,7 @@ def register_routes(app):
         device, then logs this browser in."""
         body = _body()
         try:
-            return _logged_in(*store.reset_password(body.code or "", body.password or ""))
+            return _logged_in_only_here(*store.reset_password(body.code or "", body.password or ""))
         except store.AccountError as e:
             return jsonify({"error": str(e)}), 400
 

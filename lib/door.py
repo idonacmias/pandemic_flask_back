@@ -7,13 +7,14 @@ told, without its details.
   anything else    a bug of ours: "Something went wrong"
 """
 import os
-import traceback
+import sys
 
 from flask import jsonify, request
 from flask_socketio import emit
 from werkzeug.exceptions import HTTPException
 
 import db as store
+from lib import alerts
 from lib.before import Before
 from lib.forms import BadForm
 from server_state import players
@@ -23,9 +24,8 @@ SORRY_SAVED = "Something went wrong, but what you did was saved"
 
 
 def report(where):
-    """A bug: write it down, from inside the `except` that caught it."""
-    print(f"[error] {where}")
-    traceback.print_exc()
+    """A bug: write it down and email it, from inside the `except` that caught it."""
+    alerts.report(where, sys.exc_info()[1])
 
 
 def _loud():
@@ -77,7 +77,7 @@ def for_requests(app):
     def failed(error):
         if isinstance(error, HTTPException):
             return error
-        report(f"{request.method} {request.path}")
+        report(f"{request.method} {request.url_rule}")     # (its pattern: an address may hold a private id)
         store.db.session.rollback()
         if _loud():
             raise error

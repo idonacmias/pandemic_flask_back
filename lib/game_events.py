@@ -61,11 +61,12 @@ from games import load_game, record_change, broadcast_update, full_update
 from server_state import (players, lobbies, active_games, undo_stacks, chat_history, watchers,
                           open_seats, rematches, is_online, sids_of, emit_presence,
                           game_player_ids, why_not_see,
-                          store_lobby, emit_lobbies, sync_player_objects)
+                          store_lobby, emit_lobbies, sync_player_objects, why_no_new_room)
 
 from .forms import read, saved
 from .game_actions import MOVES, SEAT_EVENTS, read_move, run_action
 from .payload import clean
+from . import alerts, limits
 from . import game_logic as rules
 from .game_logic import IllegalMove
 
@@ -111,6 +112,9 @@ def register_game_events(socketio):
             if not player or game is None:
                 _error("Invalid game or user")
                 return
+            if limits.moves.blocked(player.player_id):
+                _error(limits.TOO_MANY_MOVES)
+                return
             state = game["game_state"]
             try:
                 acting_id, _ = _acting_for(state, lobby_id, player, data)
@@ -133,6 +137,7 @@ def register_game_events(socketio):
 
             print(f"[{name}] {player.name}: {state['log'][0] if state['log'] else ''}")
             sync_player_objects(state)
+            limits.moves.failed(player.player_id)            # (one more)
             record_change(game, name, acting_id, payload, before)
             undo_stacks.record(lobby_id, game["seq"], name, acting_id, payload, before, state,
                                unlimited=bool(game.get("unlimited_undo")))
@@ -228,7 +233,7 @@ def register_game_events(socketio):
             store.update_lobby(lobby_id, **settings)
         except Exception as e:      # it holds until the server restarts
             store.db.session.rollback()
-            print(f"[db] could not store who may watch {lobby_id}: {e}")
+            alerts.report("who may watch a game could not be stored", e)
         emit_presence(socketio, lobby_id)
         emit_lobbies(socketio)
 
@@ -322,7 +327,7 @@ def register_game_events(socketio):
             store.add_member(lobby_id, player.player_id)
         except Exception as e:      # the game goes on; only their game list misses it
             store.db.session.rollback()
-            print(f"[db] could not add {player.name} to game {lobby_id}: {e}")
+            alerts.report("a player who took a seat could not be stored", e)
         undo_stacks.record(lobby_id, game["seq"], "take_seat", player.player_id, payload, before, state)
         print(f"[take_seat] {state['log'][0]}")
         broadcast_update(socketio, game)
@@ -342,6 +347,9 @@ def register_game_events(socketio):
             return _error("Only the players can start a rematch")
         room = rematches.get(lobby_id)
         if room not in lobbies or room in active_games:      # none yet (or it has started)
+            why = why_no_new_room(player.player_id)
+            if why is not None:
+                return _error(why)
             room = str(uuid.uuid4())
             lobbies[room] = Lobby(room, game["name"], player.player_id, player.name, [],
                                   game["difficulty"], game["max_num_players"], game["multi_role"],
@@ -365,6 +373,9 @@ def register_game_events(socketio):
         if game is None or not player:
             _error("Game not found")
             return
+        if limits.moves.blocked(player.player_id):
+            _error(limits.TOO_MANY_MOVES)
+            return
         try:
             acting_id, acting_name = _acting_for(game["game_state"], lobby_id, player, data)
             entry, restored = undo_stacks.pop(lobby_id, acting_id, acting_name, game["game_state"])
@@ -374,6 +385,7 @@ def register_game_events(socketio):
         before = game["game_state"]
         game["game_state"] = restored
         sync_player_objects(restored)
+        limits.moves.failed(player.player_id)
         record_change(game, "undo", acting_id, {"undoes": entry["seq"], **({"also": entry["also"]} if entry["also"] else {})}, before)
         print(f"[undo] {player.name}: {restored['log'][0]}")
         broadcast_update(socketio, game)

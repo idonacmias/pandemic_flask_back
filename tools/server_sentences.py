@@ -12,9 +12,9 @@ import os
 import sys
 
 BACK_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FILES = ["lib/game_logic.py", "lib/undo.py", "lib/game_events.py", "lib/door.py", "lib/forms.py", "lib/capacity.py",
+FILES = ["lib/game_logic.py", "lib/undo.py", "lib/game_events.py", "lib/door.py", "lib/forms.py", "lib/capacity.py", "lib/limits.py",
          "lib/account_mail.py", "lib/google_login.py", "lobby_events.py", "server_state.py", "routes.py", "db.py"]
-CALLS = {"_log": "log", "IllegalMove": "error", "AccountError": "error", "BadForm": "error", "GoogleError": "error",
+CALLS = {"_log": "log", "IllegalMove": "error", "AccountError": "error", "WrongPassword": "error", "TooManyTries": "error", "BadForm": "error", "GoogleError": "error",
          "_error": "error", "_chat_error": "error"}
 # Only a changed page can cause these: they may stay in English.
 NOT_FOR_PLAYERS = ("unknown ", "Unknown ", "direction must be", ": expected ")
@@ -78,7 +78,8 @@ def messages(tree):
                 if isinstance(inner, ast.Return) and inner.value is not None:
                     yield "error", inner.value
         elif isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in (
-                "NO_LOGIN", "FULL", "FULL_ADDRESS", "TOO_MANY_TABS", "TOO_MANY", "SORRY", "SORRY_SAVED"):
+                "NO_LOGIN", "FULL", "FULL_ADDRESS", "TOO_MANY_TABS", "TOO_MANY", "SORRY", "SORRY_SAVED",
+                "TOO_MANY_PLAYERS", "TOO_MANY_ROOMS", "TOO_MANY_WAITING", "TOO_MANY_MOVES"):
             yield "error", node.value
 
 

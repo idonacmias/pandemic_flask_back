@@ -1,6 +1,6 @@
 """Log in with Google: /auth/google/start and /callback, with Google's side
 faked (lib/google_login.identity), and the ID token checks.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import base64
 import json
 import os
@@ -184,11 +184,12 @@ class GoogleTests(unittest.TestCase):
         r = b.get(f"/auth/google/callback?state={state}&code=x")       # the cookie was used up
         self.assertIn("took%20too%20long", r.headers["Location"])
         fail = google_login.GoogleError("Google login didn't work: try again")
-        r = b.get("/auth/google/start?next=//evil.example")
-        state = parse_qs(urlparse(r.headers["Location"]).query)["state"][0]
-        with mock.patch.object(google_login, "identity", side_effect=fail):
-            r = b.get(f"/auth/google/callback?state={state}&code=x")
-        self.assertTrue(r.headers["Location"].startswith(f"{PAGES}/?next=%2Flobbies&google_error=Google"))
+        for elsewhere in ("//evil.example", "/%5Cevil.example", "/%09/evil.example", "https://evil.example"):
+            r = b.get(f"/auth/google/start?next={elsewhere}")                # (browsers read \\ as /)
+            state = parse_qs(urlparse(r.headers["Location"]).query)["state"][0]
+            with mock.patch.object(google_login, "identity", side_effect=fail):
+                r = b.get(f"/auth/google/callback?state={state}&code=x")
+            self.assertTrue(r.headers["Location"].startswith(f"{PAGES}/?next=%2Flobbies&google_error=Google"), elsewhere)
         self.assertEqual(b.get("/me").status_code, 401)
 
     def test_the_id_token_checks(self):

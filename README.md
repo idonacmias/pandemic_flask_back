@@ -156,6 +156,14 @@ address. While someone waits for a place, players who haven't touched the page
 for 15 minutes are asked "Are you still here?"; without an answer within a
 minute their place goes to the next one (their seat in the game stays). Any request or live message over 64 KB is refused.
 
+**How much one person can make** (`lib/limits.py`): 30 new guests and accounts an
+hour from one internet address (`NEW_PLAYERS_PER_HOUR`), 10 new rooms an hour for a
+player and 20 for an address (`ROOMS_PER_HOUR`), 3 rooms waiting at once, and 1000
+moves an hour for a player.
+
+**Names** (`lib/names.py`): two names that look the same are the same name, also
+with a Russian "а" in it or characters nobody can see (those are taken out).
+
 **Watchers:** anyone logged in may watch a running game, unless the room is
 private. Any of its players can throw a watcher out (`remove_watcher`, for good)
 or close the game to all watchers (`set_door`); private games start closed, and
@@ -179,8 +187,8 @@ all come back.
 
 Accounts may give an email address (confirmed by a link sent to it). Once
 confirmed, it works for logging in too, like the name. With one, "Forgot your password?" on the login page sends a reset link: it works
-once, for an hour, and logging in with the new password logs out every other
-device. Only hashes of the links' codes are stored.
+once, for an hour. A new password (by the link, or on the profile page) logs out
+every other device, also from an open game, and ends the links sent before. Only hashes of the links' codes are stored.
 
 At most 3 emails an hour go to one inbox, and 10 an hour are sent for one
 internet address (`lib/account_mail.MailLimit`), so nobody can spam a stranger
@@ -205,6 +213,18 @@ Without any mail settings the server is in test mode: the emails are printed in
 its log instead (the tests and `npm run e2e` always run in test mode: `MAIL_MODE=test`). The
 links point to `PUBLIC_URL` (default: the first of `FRONTEND_ORIGINS`).
 Another mail service works the same way: `SMTP_HOST` and `SMTP_PORT`.
+
+## Errors by email
+
+Set `ERROR_EMAIL` to your address: a crash, or a game that couldn't be saved, is
+then emailed there (`lib/alerts.py`), the same one at most once an hour and 10
+emails a day in all. The email has the place in the code but not the players'
+data; the log has everything. Without it, errors are only in the log. The first
+lines of the log say which: `[errors] ...`.
+
+**Wrong passwords** (`routes.password_try`): 5 for one name from one address, then
+a wait of up to 5 minutes, and 20 an hour from one address. The same for a logged-in
+account asked for its own password, there per account.
 
 ## Log in with Google
 

@@ -1,6 +1,7 @@
 """Accounts and guests: /register, /login (with or without a password),
 /account/password, /logout, several devices, the login limit.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
+import itertools
 import os
 import tempfile
 import time
@@ -199,7 +200,7 @@ class PasswordGuessingTests(unittest.TestCase):
         def slow_check(name, password):
             checked.append(name)
             time.sleep(0.2)                      # all the others arrive meanwhile
-            raise store.AccountError("Wrong name or password")
+            raise store.WrongPassword("Wrong name or password")
 
         with mock.patch.object(store, "account_login", slow_check):
             with ThreadPoolExecutor(30) as pool:
@@ -216,6 +217,132 @@ class PasswordGuessingTests(unittest.TestCase):
             for _ in range(6):
                 self.assertEqual(self.login("Guessed")[0], 500)
         self.assertEqual(self.login("Guessed", "right-pass")[0], 200)
+
+
+class ChangedPasswordTests(unittest.TestCase):
+    """A new password ends every login of the account but this browser's, which gets a new one."""
+
+    def setUp(self):
+        routes.clear_login_limits()
+        with app.app_context():
+            store.PlayerModel.query.filter_by(name_key="vera").update({"name": "Old", "name_key": None})
+            store.db.session.commit()
+        self.phone, self.laptop = browser(), browser()
+        self.phone.post("/register", json={"name": "Vera", "password": "first-pass"})
+        self.laptop.post("/login", json={"name": "Vera", "password": "first-pass"})
+        self.id = self.phone.get("/me").get_json()["id"]
+
+    def change(self, old="first-pass", new="second-pass"):
+        return self.phone.post("/account/password", json={"old": old, "new": new}).status_code
+
+    def test_the_other_devices_are_logged_out_and_this_one_stays(self):
+        stolen = self.phone.get_cookie(store.SESSION_COOKIE).value              # a copy of this browser's login
+        self.assertEqual(self.change(), 200)
+        self.assertEqual(self.laptop.get("/me").status_code, 401)
+        self.assertEqual(self.phone.get("/me").get_json()["id"], self.id)
+        thief = browser()
+        thief.set_cookie(store.SESSION_COOKIE, stolen)
+        self.assertEqual(thief.get("/me").status_code, 401)
+
+    def test_a_refused_change_logs_nobody_out(self):
+        for old, new in (("not-it-at-all", "second-pass"), ("first-pass", "short")):
+            self.assertEqual(self.change(old, new), 400)
+            self.assertEqual(self.laptop.get("/me").status_code, 200)
+            self.assertEqual(self.phone.get("/me").status_code, 200)
+
+    def test_open_games_on_the_other_devices_are_closed(self):
+        from server_state import sids_of
+        other = browser()
+        other_id = other.post("/login", json={"name": "Bystander"}).get_json()["id"]
+        sockets = [socketio.test_client(app, flask_test_client=b) for b in (self.phone, self.laptop, other)]
+        self.assertEqual(len(sids_of(self.id)), 2)
+        self.change("not-it-at-all")
+        self.assertEqual(len(sids_of(self.id)), 2)
+        self.change()
+        self.assertEqual(sids_of(self.id), [])                 # (this browser's page connects again by itself)
+        self.assertEqual(len(sids_of(other_id)), 1)
+        again = socketio.test_client(app, flask_test_client=self.phone)
+        self.assertEqual(len(sids_of(self.id)), 1)
+        again.disconnect(), sockets[2].disconnect()
+
+
+class CurrentPasswordGuessingTests(unittest.TestCase):
+    """Whoever is logged in (with a stolen login, say) can't guess the password
+    without end: 5 wrong ones, then a wait, and 20 an hour, for all the
+    places that ask for it together."""
+    WAIT = (429, "Too many tries: wait a few minutes")
+    HOUR = (429, "Too many wrong passwords: try again in an hour")
+    numbers = itertools.count(1)
+
+    def setUp(self):
+        routes.clear_login_limits()
+        routes.account_mail.limit.sent.clear()
+        self.addCleanup(routes.clear_login_limits)
+        self.addCleanup(routes.account_mail.limit.sent.clear)
+        self.name = f"Owner{next(self.numbers)}"
+        self.b = browser()
+        self.b.post("/register", json={"name": self.name, "password": "right-pass"})
+
+    def ask(self, path, password, address="10.1.0.1", b=None, **more):
+        body = {"/account/password": {"old": password, "new": "right-pass"},
+                "/account/email": {"password": password, "email": "owner@example.com"},
+                "/account/google": {"password": password}}[path]
+        r = (b or self.b).post(path, json={**body, **more}, environ_overrides={"REMOTE_ADDR": address})
+        return r.status_code, r.get_json().get("error")
+
+    PATHS = ("/account/password", "/account/email", "/account/google")
+
+    def test_every_place_that_asks_for_it(self):
+        for path in self.PATHS:
+            with self.subTest(path):
+                routes.clear_login_limits()
+                for _ in range(5):
+                    self.assertEqual(self.ask(path, "wrong-pass"), (400, "Wrong password"))
+                self.assertEqual(self.ask(path, "wrong-pass"), self.WAIT)
+                self.assertEqual(self.ask(path, "right-pass"), self.WAIT)
+
+    def test_they_count_together_from_any_address(self):
+        for i in range(5):
+            self.ask(self.PATHS[i % 3], "wrong-pass", f"10.1.1.{i}")
+        for path in self.PATHS:
+            self.assertEqual(self.ask(path, "right-pass", "10.1.2.1"), self.WAIT)
+
+    def test_twenty_an_hour(self):
+        for i in range(20):
+            routes.login_limit.failures.clear()                       # (the few minutes are over)
+            self.assertEqual(self.ask("/account/password", "wrong-pass", f"10.1.1.{i}")[0], 400)
+        routes.login_limit.failures.clear()
+        self.assertEqual(self.ask("/account/password", "right-pass", "10.1.2.1"), self.HOUR)
+
+    def test_they_count_for_the_address_too(self):
+        for i in range(19):
+            routes.login_limit.failures.clear()
+            self.ask("/account/password", "wrong-pass")
+        r = browser().post("/login", json={"name": "Whoever", "password": "wrong-pass"},
+                           environ_overrides={"REMOTE_ADDR": "10.1.0.1"})
+        self.assertEqual(r.status_code, 400)
+        r = browser().post("/login", json={"name": "Whoever", "password": "wrong-pass"},
+                           environ_overrides={"REMOTE_ADDR": "10.1.0.1"})
+        self.assertEqual((r.status_code, r.get_json()["error"]), self.HOUR)
+
+    def test_only_a_wrong_password_counts(self):
+        for _ in range(8):
+            self.assertEqual(self.ask("/account/password", "right-pass", new="short")[0], 400)
+            self.assertEqual(self.ask("/account/email", "right-pass", email="not an address")[0], 400)
+            self.assertEqual(self.ask("/account/password", "right-pass")[0], 200)
+
+    def test_another_account_is_not_blocked(self):
+        for _ in range(6):
+            self.ask("/account/password", "wrong-pass")
+        other = browser()
+        other.post("/register", json={"name": self.name + "b", "password": "right-pass"})
+        self.assertEqual(self.ask("/account/password", "right-pass", b=other)[0], 200)
+        self.assertEqual(browser().post("/login", json={"name": self.name, "password": "right-pass"}).status_code, 200)
+
+    def test_a_refused_try_uses_up_no_email(self):
+        for _ in range(12):
+            self.ask("/account/email", "wrong-pass")
+        self.assertEqual(routes.account_mail.limit.sent, [])
 
 
 # ── Unique names ─────────────────────────────────────────────────────────────
