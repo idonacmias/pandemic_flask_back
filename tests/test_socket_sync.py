@@ -1,5 +1,5 @@
 """Live updates over Socket.IO: the full game once, then patches.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import json
 import os
 import tempfile

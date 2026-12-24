@@ -1,4 +1,4 @@
-"""Event sourcing tests. Run from back/:  python -m unittest discover tests"""
+"""Event sourcing tests. Run from back/:  python -m tools.run_tests"""
 import copy
 import functools
 import json

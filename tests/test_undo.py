@@ -1,4 +1,4 @@
-"""Undo rules (lib/undo.py). Run from back/:  python -m unittest discover tests"""
+"""Undo rules (lib/undo.py). Run from back/:  python -m tools.run_tests"""
 import copy
 import random
 import unittest

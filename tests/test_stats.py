@@ -1,7 +1,7 @@
 """Statistics of finished games (lib/game_stats.py, db.game_stats): worked
 out from the recorded history, saved when a game ends, backfilled for older
 games, served at /game/<id>/stats and with the replay.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import copy
 import os
 import tempfile

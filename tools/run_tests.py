@@ -1,10 +1,12 @@
-"""All the tests, several files at a time (each in its own process):
+"""All the tests, several files at a time:
 
     uv run python -m tools.run_tests
 
-The same tests as `python -m unittest discover tests`, which stays right
-everywhere; this one is for a computer with several processors, on SQLite. It
-checks that no test was left out."""
+Each file runs in its own process with its own database, so they can't disturb
+each other (in one process, as `python -m unittest discover tests` does it, they
+share players, names and rooms, and fail). With TEST_POSTGRES the databases are
+on PostgreSQL (tests/database.py). GitHub runs them this way too. It checks that
+no test was left out, and that no two files use one database."""
 import concurrent.futures
 import glob
 import os
@@ -26,10 +28,13 @@ def run(name):
 
 
 def main():
-    if os.environ.get("TEST_POSTGRES"):
-        sys.exit("The files share databases on PostgreSQL: use python -m unittest discover tests")
     names = sorted((os.path.basename(p)[:-3] for p in glob.glob(os.path.join(BACK_DIR, "tests", "test_*.py"))),
                    key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
+    databases = [d for n in names for d in set(re.findall(r'test_database\("(\w+)"', open(
+        os.path.join(BACK_DIR, "tests", f"{n}.py"), encoding="utf-8").read()))]
+    twice = {d for d in databases if databases.count(d) > 1}
+    if twice:
+        sys.exit(f"Two test files use the same database: {', '.join(twice)}")
     start, total, failed = time.time(), 0, []
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         for name, code, count, output in pool.map(run, names):

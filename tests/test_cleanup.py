@@ -1,6 +1,6 @@
 """Old games are deleted (games.cleanup_old_games): finished ones a year after
 they ended, unfinished ones after two years without a move. Their statistics,
-scores and profiles stay. Run from back/:  python -m unittest discover tests"""
+scores and profiles stay. Run from back/:  python -m tools.run_tests"""
 import os
 import tempfile
 import unittest

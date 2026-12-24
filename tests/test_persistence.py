@@ -1,4 +1,4 @@
-"""Database tests (SQLite in a temp file). Run from back/:  python -m unittest discover tests"""
+"""Database tests (SQLite in a temp file). Run from back/:  python -m tools.run_tests"""
 import copy
 import json
 import os

@@ -16,7 +16,7 @@ jobs:
         run: uv sync --locked
 
       - name: Unit, migration and socket tests
-        run: uv run python -m unittest discover tests -v
+        run: uv run python -m tools.run_tests
 
       - name: A new database migrates and the recorded-games check runs on it
         env:
@@ -47,4 +47,4 @@ jobs:
       - name: Unit, migration and socket tests on PostgreSQL
         env:
           TEST_POSTGRES: postgresql://postgres:ci@127.0.0.1:5432/postgres
-        run: uv run python -m unittest discover tests -v
+        run: uv run python -m tools.run_tests

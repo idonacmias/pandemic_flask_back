@@ -1,4 +1,4 @@
-"""Rules tests. Run from back/:  python -m unittest discover tests"""
+"""Rules tests. Run from back/:  python -m tools.run_tests"""
 import copy
 import json
 import os

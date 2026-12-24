@@ -1,5 +1,5 @@
 """Migrations (migrations/versions) against SQLite files in a temp folder.
-Run from back/:  python -m unittest discover tests"""
+Run from back/:  python -m tools.run_tests"""
 import os
 import tempfile
 import unittest
