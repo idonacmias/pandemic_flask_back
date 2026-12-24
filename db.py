@@ -356,8 +356,9 @@ def _guests_holding(name, me=None):
     """The other guests who have this name: a guest holds it while logged in
     (a visit; their login ends when they go: lobby_events.GUEST_GRACE, or log out)."""
     logged_in = db.session.query(SessionModel.token).filter(SessionModel.player_id == PlayerModel.id).exists()
+    # (compared here, not in the database: SQLite's lower() knows English letters only)
     rows = PlayerModel.query.filter(PlayerModel.password_hash.is_(None), PlayerModel.google_id.is_(None),
-                                    db.func.lower(PlayerModel.name) == name.lower(), logged_in).all()
+                                    logged_in).all()
     return [p for p in rows if p is not me and name_key(p.name) == name_key(name)]
 
 

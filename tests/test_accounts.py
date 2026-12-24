@@ -248,6 +248,13 @@ class UniqueNameTests(unittest.TestCase):
 
     # who may take a name
 
+    def test_capital_letters_of_every_language_are_the_same_name(self):
+        for held, wanted in (("ÉLODIE", "élodie"), ("élise", "ÉLISE"), ("ЮРИЙ", "юрий"), ("Ωmega", "ωMEGA")):
+            guest(held)
+            r = browser().post("/login", json={"name": wanted})
+            self.assertEqual((r.status_code, r.get_json()["error"]), (400, "That name is taken"), wanted)
+            self.assertEqual(r.get_json()["suggestion"], f"{wanted}2")
+
     def test_an_account_name_is_refused_with_a_free_suggestion(self):
         browser().post("/register", json={"name": "Bob", "password": "secret-pass"})
         browser().post("/register", json={"name": "Bob2", "password": "secret-pass"})
