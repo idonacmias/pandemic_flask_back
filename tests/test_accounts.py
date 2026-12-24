@@ -3,7 +3,9 @@
 Run from back/:  python -m unittest discover tests"""
 import os
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from tests.database import test_database, REAL_HASH   # noqa: E402
 
@@ -22,7 +24,7 @@ def browser():
 
 class AccountTests(unittest.TestCase):
     def setUp(self):
-        routes.login_limit.failures.clear()
+        routes.clear_login_limits()
 
     def test_register_then_log_in_on_another_device(self):
         phone, laptop = browser(), browser()
@@ -105,7 +107,7 @@ if __name__ == "__main__":
 
 class LoginLifetimeTests(unittest.TestCase):
     def setUp(self):
-        routes.login_limit.failures.clear()
+        routes.clear_login_limits()
 
     def test_a_session_ends_with_its_cookie(self):
         from datetime import timedelta
@@ -142,6 +144,80 @@ class LoginLifetimeTests(unittest.TestCase):
         self.assertEqual(limit.failures, {})                      # nothing kept for good
 
 
+class PasswordGuessingTests(unittest.TestCase):
+    """5 wrong passwords on one name, and 20 an hour from one internet address
+    whatever the names are (routes.login_limit, routes.address_limit)."""
+    NAME_WAIT = (429, "Too many tries: wait a few minutes")
+    ADDRESS_WAIT = (429, "Too many wrong passwords: try again in an hour")
+
+    def setUp(self):
+        routes.clear_login_limits()
+        self.addCleanup(routes.clear_login_limits)
+        browser().post("/register", json={"name": "Guessed", "password": "right-pass"})
+
+    def login(self, name, password="wrong-pass", address="10.0.0.1"):
+        r = browser().post("/login", json={"name": name, "password": password},
+                           environ_overrides={"REMOTE_ADDR": address})
+        return r.status_code, (r.get_json(silent=True) or {}).get("error")
+
+    def test_one_password_on_many_names(self):
+        for i in range(20):
+            self.assertEqual(self.login(f"Name {i}")[0], 400, i)
+        self.assertEqual(self.login("Name 20"), self.ADDRESS_WAIT)
+        self.assertEqual(self.login("Guessed", "right-pass"), self.ADDRESS_WAIT)
+        self.assertEqual(self.login("Guessed", "right-pass", "10.0.0.2")[0], 200)     # another home isn't blocked
+        guest = browser().post("/login", json={"name": "Just a guest"}, environ_overrides={"REMOTE_ADDR": "10.0.0.1"})
+        self.assertEqual(guest.status_code, 200)                                    # no password: no limit
+
+    def test_an_ipv6_home_counts_as_one(self):
+        for i in range(20):
+            self.login(f"Name {i}", address=f"2001:db8:0:1::{i + 1:x}")
+        self.assertEqual(self.login("Name 20", address="2001:db8:0:1::ffff"), self.ADDRESS_WAIT)
+        self.assertEqual(self.login("Name 20", address="2001:db8:0:2::1")[0], 400)
+
+    def test_a_correct_login_does_not_reset_the_count(self):
+        for i in range(20):
+            self.assertEqual(self.login(f"Name {i}")[0], 400)
+            if i < 19:
+                self.assertEqual(self.login("Guessed", "right-pass")[0], 200)
+        self.assertEqual(self.login("Guessed", "right-pass"), self.ADDRESS_WAIT)
+
+    def test_correct_logins_are_not_counted(self):
+        for _ in range(30):
+            self.assertEqual(self.login("Guessed", "right-pass")[0], 200)
+
+    def test_tries_refused_by_the_name_limit_do_not_use_up_the_address(self):
+        for _ in range(5):
+            self.login("Guessed")
+        for _ in range(30):
+            self.assertEqual(self.login("Guessed"), self.NAME_WAIT)
+        self.assertEqual(self.login("Somebody else")[0], 400)
+
+    def test_tries_at_the_same_moment_are_all_counted(self):
+        checked = []
+
+        def slow_check(name, password):
+            checked.append(name)
+            time.sleep(0.2)                      # all the others arrive meanwhile
+            raise store.AccountError("Wrong name or password")
+
+        with mock.patch.object(store, "account_login", slow_check):
+            with ThreadPoolExecutor(30) as pool:
+                same = list(pool.map(lambda _: self.login("Guessed"), range(30)))
+            self.assertEqual(len(checked), 5)
+            self.assertEqual(same.count(self.NAME_WAIT), 25)
+            checked.clear()
+            with ThreadPoolExecutor(30) as pool:
+                list(pool.map(lambda i: self.login(f"Name {i}", address="10.0.0.3"), range(30)))
+            self.assertEqual(len(checked), 20)
+
+    def test_an_error_of_ours_is_not_counted_as_a_wrong_password(self):
+        with mock.patch.object(store, "account_login", side_effect=RuntimeError("database down")):
+            for _ in range(6):
+                self.assertEqual(self.login("Guessed")[0], 500)
+        self.assertEqual(self.login("Guessed", "right-pass")[0], 200)
+
+
 # ── Unique names ─────────────────────────────────────────────────────────────
 # Accounts keep their name. A guest is a guest for one visit: their name is
 # theirs while they are here; gone past lobby_events.GUEST_GRACE (or logged
@@ -157,7 +233,7 @@ def guest(name):
 
 class UniqueNameTests(unittest.TestCase):
     def setUp(self):
-        routes.login_limit.failures.clear()
+        routes.clear_login_limits()
         import lobby_events
         self.lobby_events = lobby_events
         self._grace = (lobby_events.GUEST_GRACE, lobby_events.RESTART_GRACE)

@@ -197,8 +197,8 @@ class JunkTest(unittest.TestCase):
     def test_junk_forms(self):
         refused = 0
         for i in range(160):
-            for limit in (routes.login_limit, routes.reset_limit):
-                limit.failures.clear()
+            routes.clear_login_limits()
+            routes.reset_limit.failures.clear()
             routes.account_mail.limit.sent.clear()
             client = app.test_client()
             if i % 2:

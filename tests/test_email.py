@@ -28,7 +28,7 @@ def code_in(mail, page):
 class EmailTests(unittest.TestCase):
     def setUp(self):
         mailer.outbox.clear()
-        routes.login_limit.failures.clear()
+        routes.clear_login_limits()
         routes.reset_limit.failures.clear()
         routes.account_mail.limit.sent.clear()
 

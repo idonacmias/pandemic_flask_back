@@ -36,7 +36,7 @@ def token(**claims):
 class GoogleTests(unittest.TestCase):
     def setUp(self):
         os.environ["GOOGLE_CLIENT_ID"], os.environ["GOOGLE_CLIENT_SECRET"] = CLIENT, "test-secret"
-        routes.login_limit.failures.clear()
+        routes.clear_login_limits()
 
     def tearDown(self):
         os.environ["GOOGLE_CLIENT_ID"] = os.environ["GOOGLE_CLIENT_SECRET"] = ""

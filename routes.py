@@ -1,6 +1,7 @@
 """The HTTP routes: login with a cookie, the lobby list, replays and share links."""
 import os
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
@@ -27,6 +28,7 @@ class FailureLimit:
 
     def __init__(self, tries=5, window=300):
         self.tries, self.window, self.failures = tries, window, {}
+        self._lock = threading.RLock()
 
     def _recent(self, key):
         now = time.monotonic()
@@ -38,10 +40,30 @@ class FailureLimit:
         return recent
 
     def failed(self, key):
-        self.failures[key] = self._recent(key) + [time.monotonic()]
+        with self._lock:
+            self.failures[key] = self._recent(key) + [time.monotonic()]
 
     def blocked(self, key):
-        return len(self._recent(key)) >= self.tries
+        with self._lock:
+            return len(self._recent(key)) >= self.tries
+
+    def take(self, key):
+        """Count a try before it is checked, so that many at the same moment
+        can't slip through: False if the key must wait. If the try turns out
+        fine: give_back."""
+        with self._lock:
+            if self.blocked(key):
+                return False
+            self.failed(key)
+            return True
+
+    def give_back(self, key):
+        with self._lock:
+            recent = self._recent(key)
+            if recent:
+                recent.pop()
+            if not recent:
+                self.failures.pop(key, None)
 
 
 @dataclass
@@ -56,8 +78,15 @@ class AccountForm:
     lang: str | None = None
 
 
-login_limit = FailureLimit()
+login_limit = FailureLimit()                         # wrong passwords: per address and account name
+address_limit = FailureLimit(tries=20, window=3600)  # wrong passwords: per address, all names together
 reset_limit = FailureLimit(tries=3, window=3600)     # reset emails: per address and per account name
+
+
+def clear_login_limits():
+    """For the tests."""
+    login_limit.failures.clear()
+    address_limit.failures.clear()
 
 
 def register_routes(app):
@@ -83,14 +112,23 @@ def register_routes(app):
         try:
             if password is None:
                 return _logged_in(*store.guest_login(name, token))
-            key = (request.remote_addr, store.name_key(name))
-            if login_limit.blocked(key):
+            address = capacity.same_home(request.remote_addr)
+            key = (address, store.name_key(name))
+            if not login_limit.take(key):
                 return jsonify({"error": "Too many tries: wait a few minutes"}), 429
+            if not address_limit.take(address):
+                login_limit.give_back(key)
+                return jsonify({"error": "Too many wrong passwords: try again in an hour"}), 429
+            wrong = False
             try:
                 return _logged_in(*store.account_login(name, password))
             except store.AccountError:
-                login_limit.failed(key)
+                wrong = True
                 raise
+            finally:
+                if not wrong:                   # a correct login (or an error of ours) isn't counted
+                    login_limit.give_back(key)
+                    address_limit.give_back(address)
         except store.AccountError as e:
             return _refused(e)
 
