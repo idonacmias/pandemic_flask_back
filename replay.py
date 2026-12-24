@@ -23,7 +23,8 @@ def _replay_view(state, reveal=False):
 def replay_response(record, share_token=None, shared=False):
     """The replay payload: the first state and, for every event, the changes it
     made - as the players saw it (public_view: the order of the draw piles and
-    the seed stay secret; once the game is over the draw piles are included)."""
+    the seed stay secret, and the order chosen with Forecast; once the game is
+    over all but the seed is included)."""
     try:
         history = list(store.game_history(record))
     except LookupError as e:
@@ -45,8 +46,11 @@ def replay_response(record, share_token=None, shared=False):
             continue
         view = _replay_view(state, reveal)
         names.update({p["id"]: p["name"] for p in state["players"]})      # (someone may have taken a seat)
+        data = dict(ev.data or {})
+        if not reveal:
+            data.pop("order", None)               # (Forecast: only its player knows the cards to come)
         steps.append({"seq": ev.seq, "event": ev.event, "player": names.get(ev.player_id, ""),
-                      "data": ev.data or {}, "changes": make_diff(previous, view)})
+                      "data": data, "changes": make_diff(previous, view)})
         previous = view
     return jsonify({"lobby_id": None if shared else record.lobby_id, "name": record.name,
                     "status": record.status, "result": record.result,
